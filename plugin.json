@@ -1,0 +1,21 @@
+{
+  "name": "agy-live-compact",
+  "displayName": "Live Compact",
+  "version": "0.1.0",
+  "description": "Live Compact × Penro Loop for Google Antigravity: KV-cache-aware command output offloading, lossless Shadow Vault recall, compaction checkpoints, and a live side-pane telemetry dashboard.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "MerkyorLynn",
+    "url": "https://github.com/MerkyorLynn"
+  },
+  "homepage": "https://github.com/MerkyorLynn/agy-live-compact#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MerkyorLynn/agy-live-compact.git"
+  },
+  "suggestedPrompts": [
+    "Open the Live Compact dashboard to inspect KV-cache hit rate and saved tokens",
+    "Search archived command outputs in Shadow Vault for errors or stack traces",
+    "Save a high-fidelity Live Compact checkpoint before context compaction"
+  ]
+}

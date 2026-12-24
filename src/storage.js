@@ -1,0 +1,165 @@
+'use strict'
+const fs = require('node:fs')
+const { dirname, join, resolve, parse } = require('node:path')
+const { homedir } = require('node:os')
+const { createHash, randomUUID } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
+const { economics } = require('./penro-policy')
+const CAP = 256 * 1024 ** 2
+const digest = data => createHash('sha256').update(data).digest('hex')
+const win = process.platform === 'win32'
+const valid = s => typeof s === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(s) &&
+  !/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(s)
+function session(s) {
+  if (!valid(s)) throw Error('Invalid session')
+  return s
+}
+let sid
+function secure(path, directory) {
+  if (!win) return fs.chmodSync(path, directory ? 0o700 : 0o600)
+  sid ??= execFileSync(join(process.env.SystemRoot || 'C:\\Windows','System32','whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/S-1-[0-9-]+/i)?.[0]
+  if (!sid) throw Error('Windows SID unavailable')
+  execFileSync(join(process.env.SystemRoot || 'C:\\Windows','System32','icacls.exe'), [path, '/inheritance:r', '/grant:r',
+    '*' + sid + ':' + (directory ? '(OI)(CI)' : '') + 'F'], { stdio: 'pipe' })
+}
+// Windows files inherit (OI)(CI)F. A replacement directory at the same path
+// must earn its own cache entry before we rely on that inheritance.
+const securedDirs = new Map()
+function securedDirectory(path, stat = fs.lstatSync(path, { bigint: true })) {
+  const cached = securedDirs.get(resolve(path))
+  return cached && stat.isDirectory() && cached.dev === stat.dev && cached.ino === stat.ino
+}
+function directory(path) {
+  try {
+    fs.mkdirSync(path, { mode: 0o700 })
+    if (win) securedDirs.delete(resolve(path))
+  } catch (e) { if (e.code !== 'EEXIST') throw e }
+  const s = fs.lstatSync(path, { bigint: win })
+  if (!s.isDirectory() || (!win && s.uid !== process.getuid())) throw Error('Unsafe directory')
+  if (win ? !securedDirectory(path, s) : (s.mode & 0o777) !== 0o700) {
+    secure(path, true)
+    if (win) securedDirs.set(resolve(path), s)
+  }
+  return path
+}
+function regular(path) {
+  const st = fs.lstatSync(path)
+  if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) throw Error('Unsafe file')
+  return st
+}
+function readFile(path, max = 1024 ** 2) {
+  const st = regular(path)
+  if (st.size > max) throw Error('Over budget')
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    const opened = fs.fstatSync(fd)
+    if (opened.dev !== st.dev || opened.ino !== st.ino || opened.nlink !== 1) throw Error('File changed')
+    if (opened.size > max) throw Error('Over budget')
+    const buf = Buffer.alloc(opened.size)
+    let n = 0
+    while (n < buf.length) {
+      const len = fs.readSync(fd, buf, n, buf.length - n)
+      if (!len) throw Error('Short read')
+      n += len
+    }
+    return buf
+  } finally { fs.closeSync(fd) }
+}
+function atomic(file, data) {
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
+    if (!win || !securedDirectory(dirname(file))) secure(tmp, false)
+    fs.renameSync(tmp, file)
+  } finally { fs.rmSync(tmp, { force: true }) }
+}
+const delay = new Int32Array(new SharedArrayBuffer(4))
+// Only reap the same dead owner's nonce, under a separate exclusive claim.
+// A delayed contender cannot unlink the next writer's lock.
+function recover(lock) {
+  let owner
+  try { owner = readFile(lock,128).toString() } catch { return }
+  if (!/^[1-9]\d*:[a-f0-9-]{36}$/.test(owner)) return
+  try { process.kill(Number(owner.split(':')[0]),0); return }
+  catch (e) { if (e.code !== 'ESRCH') return }
+  const claim = lock+'.reap'
+  try { fs.writeFileSync(claim,'',{flag:'wx',mode:0o600}) } catch { return }
+  try {
+    if (readFile(lock,128).toString() === owner) fs.unlinkSync(lock)
+  } catch { /* another contender recovered it */ }
+  finally { fs.unlinkSync(claim) }
+}
+function locked(base, fn, key = '.lock') {
+  const lock = join(base, key)
+  const until = Date.now() + 10000
+  for (;;) {
+    try { fs.writeFileSync(lock, process.pid+":"+randomUUID(), { mode: 0o600, flag: 'wx' }); break }
+    catch (e) {
+      if (e.code !== 'EEXIST' || Date.now() > until) throw Error('Vault busy or inaccessible')
+      recover(lock)
+      Atomics.wait(delay, 0, 0, 5)
+    }
+  }
+  try { return fn() } finally { fs.unlinkSync(lock) }
+}
+const json = file => JSON.parse(readFile(file))
+const save = (file, value) => atomic(file, JSON.stringify(value))
+function dataRoot(path) {
+  const dir = resolve(path || process.env.PLUGIN_DATA || join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-live-compact'))
+  if (dir === homedir() || dir === parse(dir).root) throw Error('Use a dedicated data directory')
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  // Do not change permissions on an existing shared data root.
+  if (!win && fs.lstatSync(dir).mode & 0o022) throw Error('Shared data directory')
+  return directory(dir)
+}
+
+function empty(id) {
+  return {
+    conversationId: id, createdAt: Date.now(), latestModel: 'unknown', calls: 0,
+    promptTokens: 0, cacheReadTokens: 0, cacheHitRate: 0, lastCheckpointStep: -1,
+    archivedOutputs: 0, retained: 0, savedBytes: 0, savedTokens: 0, recallHits: 0,
+    checkpoints: 0, compactions: 0, tau: 10, recentReads: [], anchors: [], recent: []
+  }
+}
+
+function load(root, id) {
+  const file = join(directory(join(root, 'sessions')), session(id) + '.json')
+  if (!fs.existsSync(file)) return empty(id)
+  const state = json(file)
+  if (state.conversationId !== id) throw Error('Session mismatch')
+  return state
+}
+
+function update(root, id, fn) {
+  const dir = directory(join(root, 'sessions'))
+  return locked(dir, () => {
+    const s = load(root, id)
+    const result = fn(s)
+    s.updatedAt = Date.now()
+    Object.assign(s, economics(s))
+    save(join(dir, id + '.json'), s)
+    return result
+  }, '.' + session(id) + '.lock')
+}
+
+function sessions(root) {
+  const dir = directory(join(root, 'sessions'))
+  return fs.readdirSync(dir).filter(name => name.endsWith('.json') && valid(name.slice(0, -5)))
+    .map(name => name.slice(0, -5))
+}
+
+function active(root) {
+  const file = join(root, 'active-session.json')
+  return fs.existsSync(file) ? session(json(file).conversationId) : undefined
+}
+
+function logError(root, error) {
+  try {
+    save(join(root, 'last-error.json'), { at: Date.now(), code: error.code || error.name })
+  } catch { /* Never contaminate hook stdout. */ }
+}
+
+module.exports = {
+  CAP, digest, session, directory, regular, readFile, atomic, locked, json, save,
+  dataRoot, load, update, sessions, active, logError
+}

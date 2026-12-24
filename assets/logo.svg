@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Live Compact">
+  <g stroke="#172d43" stroke-width="9" stroke-linejoin="round">
+    <path fill="#55dfcb" d="M128 29 227 81 128 134 29 81Z"/>
+    <path fill="#176aac" d="M29 81 128 134V226L29 173Z"/>
+    <path fill="#29b4ad" d="M227 81 128 134V226L227 173Z"/>
+    <path fill="#e1fffa" d="M29 111 128 164 227 111V141L128 194 29 141Z"/>
+    <path fill="#172d43" d="M87 81 128 60 169 81 128 103Z"/>
+  </g>
+</svg>

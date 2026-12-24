@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Live Compact</title>
+<style>/* THEME */</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><span id="emblem"><!-- ICON --></span><h1>Live Compact</h1></div>
+    <span id="status" role="status">Connecting</span>
+  </header>
+  <div class="controls">
+    <select id="session" aria-label="Select session"><option>Waiting for session</option></select>
+    <button id="refresh" disabled>
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M17 8a7.2 7.2 0 1 0 0 5M17 2v6h-6"/></svg>Refresh
+    </button>
+  </div>
+  <div class="strip"><span id="model">—</span><span id="updated"></span></div>
+  <section class="metrics" aria-label="Session telemetry">
+    <article class="hit">
+      <h2>KV Cache Hit Rate</h2>
+      <div class="rate"><strong id="rate">—</strong><span id="ring" aria-hidden="true"></span></div>
+      <small id="cached">Awaiting telemetry</small>
+    </article>
+    <article>
+      <h2>Context Watermark</h2>
+      <strong id="prompt">—</strong> <span class="unit">/ 450K</span>
+      <progress id="pressure" max="450000" value="0" aria-label="Context watermark"></progress>
+      <small id="threshold">Penro threshold</small>
+    </article>
+    <article>
+      <h2>Tokens Saved <span title="Estimated at 4 bytes per token">≈</span></h2>
+      <strong id="saved">—</strong>
+      <small id="bytes"></small><small id="latest">No offloads yet</small>
+    </article>
+    <article>
+      <h2>Shadow Vault</h2>
+      <strong id="count">—</strong> <span class="unit">archived</span>
+      <small id="recalls">Recalls</small><small id="checkpoints">Checkpoints</small>
+    </article>
+  </section>
+  <section aria-label="Archived outputs and checkpoints">
+    <div class="tabs">
+      <button id="outputs" aria-pressed="true">Archived Outputs</button>
+      <button id="anchors" aria-pressed="false">Checkpoints</button>
+    </div>
+    <div class="controls" id="searchBar">
+      <input type="search" id="query" placeholder="Search outputs or /regex/i" aria-label="Search archived outputs" maxlength="512">
+      <button id="search" disabled>Find</button>
+    </div>
+    <p id="message" role="status"></p>
+    <aside id="inspector" hidden>
+      <div class="strip"><code id="target"></code><button id="close">Close</button></div>
+      <pre id="lines" tabindex="0"></pre>
+      <div class="controls">
+        <button hidden id="more">Next lines</button>
+        <button hidden id="attach">Attach pointer to next message</button>
+      </div>
+    </aside>
+    <div id="rows"></div>
+  </section>
+</main>
+<script>/* BUNDLE */</script>
+</body>
+</html>

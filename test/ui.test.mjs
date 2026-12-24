@@ -1,0 +1,104 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { setTimeout as wait } from 'node:timers/promises'
+import { JSDOM, VirtualConsole } from 'jsdom'
+const html = fs.readFileSync('src/ui/dashboard.html', 'utf8')
+const target = 'ingress:' + '1'.repeat(32)
+const overview = {
+  activeSession: { conversationId: 'alpha', cacheHitRate: 0.983, archivedOutputs: 2,
+    promptTokens: 412000, cacheReadTokens: 404996, savedTokens: 1230, thresholdTokens: 1105 },
+  archives: [{ target, commandCue: 'cat', lines: 22, savedTokens: 1230 }],
+  recentSessions: [{ conversationId: 'beta' }],
+  checkpoints: [{ target: 'checkpoint:' + '2'.repeat(32), summary: 'Milestone' }]
+}
+
+test('self-contained HTML and restrictive CSP', () => {
+  assert.match(html, /default-src 'none'/)
+  assert.doesNotMatch(html, /<script[^>]*\bsrc=|<link[^>]*\bhref=|fetch\s*\(/i)
+  assert.ok(Buffer.byteLength(html) < 10 << 20)
+  assert.equal((html.match(/<script>/g) || []).length, 1)
+  const source = fs.readFileSync('src/ui/app.js', 'utf8')
+  for (const name of ['ontoolinput', 'ontoolresult', 'onhostcontextchanged']) {
+    assert.ok(source.includes('app.' + name))
+    assert.ok(source.indexOf('app.' + name) < source.indexOf('await app.connect()'))
+  }
+})
+
+for (const conversation of [true, false]) {
+  test('real SDK ui/initialize, render and inspect with conversation=' + conversation, async t => {
+    const requests = [], errors = []
+    const console = new VirtualConsole()
+    for (const name of ['error', 'jsdomError']) console.on(name, (...e) => errors.push(String(e)))
+    const dom = new JSDOM(html, {
+      runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: console,
+      beforeParse(w) {
+        w.TextEncoder = TextEncoder
+        w.TextDecoder = TextDecoder
+        w.structuredClone = structuredClone
+        w.ResizeObserver = class { observe() {} disconnect() {} }
+        w.postMessage = req => requests.push(req)
+      }
+    })
+    t.after(() => dom.window.close())
+    const w = dom.window
+    const el = key => w.document.getElementById(key)
+    const send = async data => {
+      w.dispatchEvent(new w.MessageEvent('message', { source: w, data: { jsonrpc: '2.0', ...data } }))
+      await wait(20)
+    }
+    const request = async name => {
+      for (let n = 0; n < 50; n++) {
+        const index = requests.findIndex(r => r.method === name)
+        if (index >= 0) return requests.splice(index, 1)[0]
+        await wait(10)
+      }
+      assert.fail(JSON.stringify({ name, errors, requests, message: el('message').textContent }).slice(0, 1000))
+    }
+    const init = await request('ui/initialize')
+    assert.equal(init.params.appInfo.name, 'Live Compact')
+    const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
+    await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
+      hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
+    await request('ui/notifications/initialized')
+    await send({ method: 'ui/notifications/tool-input', params: { arguments: {} } })
+    await send({ method: 'ui/notifications/tool-result', params: { content: [], structuredContent: overview } })
+    assert.equal(el('rate').textContent, '98.3%', errors.join('\n'))
+    assert.equal(el('prompt').textContent, '412,000')
+    assert.match(el('rows').textContent, /ingress:/)
+    await send({ method: 'ui/notifications/host-context-changed',
+      params: { theme: 'light', styles: { variables: { '--color-text-primary': '#121212' } } } })
+    assert.equal(w.document.documentElement.style.getPropertyValue('--color-text-primary'), '#121212')
+    async function inspect(action, data) {
+      const call = await request('tools/call')
+      assert.equal(call.params.name, 'live_compact_app_inspect')
+      assert.equal(call.params.arguments.action, action)
+      await send({ id: call.id, result: { content: [], structuredContent: data } })
+      return call.params.arguments
+    }
+    el('refresh').click()
+    await inspect('overview', overview)
+    el('rows').firstChild.click()
+    assert.equal((await inspect('read', { lines: [{ line: 1, text: '<b>raw</b>' }] })).target, target)
+    assert.equal(el('lines').textContent, '#L1  <b>raw</b>')
+    assert.equal(el('lines').children.length, 0)
+    assert.equal(el('attach').hidden, !conversation)
+    if (conversation) {
+      el('attach').click()
+      const req = await request('ui/update-model-context')
+      assert.ok(req.params.content[0].text.includes(target))
+      await send({ id: req.id, result: {} })
+    }
+    el('query').value = '/err/i'
+    el('search').click()
+    await inspect('find', { hits: [{ target, snippet: 'Error', line: 21 }] })
+    assert.match(el('rows').textContent, /#L21Error/)
+    el('anchors').click()
+    assert.match(el('rows').textContent, /Milestone/)
+    el('session').value = 'beta'
+    el('session').dispatchEvent(new w.Event('change'))
+    const args = await inspect('overview', { ...overview, activeSession: { conversationId: 'beta' } })
+    assert.equal(args.conversationId, 'beta')
+    assert.deepEqual(errors, [])
+  })
+}

@@ -1,0 +1,126 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { join } from 'node:path'
+import { fixture, node, run } from './support.mjs'
+import { archive, makeTarget, RECORD } from '../src/shadow.js'
+import { digest } from '../src/storage.js'
+
+const uri = 'ui://live-compact/dashboard.html'
+const mimeType = 'text/html;profile=mcp-app'
+const ctx = 'live_compact_context', pane = 'live_compact_dashboard', app = 'live_compact_app_inspect'
+const call = (name, args, conversationId) => ['tools/call', { name, arguments: args, _meta: { conversationId } }]
+function rpc(f, ...requests) {
+  const input = requests.map(([method, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method, params })).join('\n')
+  const p = run(node, ['src/mcp-server.js', '--data-dir', f.root], { input: input + '\n', env: f.env })
+  assert.equal(p.status, 0, p.stderr)
+  assert.equal(p.stderr, '')
+  const responses = p.stdout.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(responses.length, requests.length)
+  return responses.map(({ jsonrpc, id, result, error }, i) => {
+    assert.equal(id, i)
+    assert.equal(jsonrpc, '2.0')
+    assert.ifError(error)
+    return result
+  })
+}
+function store(f, body, id = f.input.conversationId) {
+  const target = makeTarget()
+  archive(f.root, id, target, Buffer.from(body), { lines: 3, commandCue: 'cat', savedTokens: 300, savedBytes: 1200 })
+  return target
+}
+
+test('stdio discovery, typed resource, exact pane visibility and empty launch', t => {
+  const f = fixture(t)
+  const [init, resources, read, list, dashboard] = rpc(f,
+    ['initialize', { protocolVersion: '2025-06-18' }], ['resources/list'],
+    ['resources/read', { uri }], ['tools/list'], call(pane, {}))
+  assert.deepEqual(init.capabilities, { tools: {}, resources: {} })
+  assert.equal(init.protocolVersion, '2025-06-18')
+  assert.deepEqual(resources.resources, [{ uri, mimeType, name: 'Live Compact Dashboard',
+    _meta: { ui: { prefersBorder: false } } }])
+  assert.deepEqual(read.contents, [{ uri, mimeType, text: fs.readFileSync('src/ui/dashboard.html', 'utf8') }])
+  assert.deepEqual(list.tools.map(x => x.name), [ctx, pane, app])
+  const [model, ui, hidden] = list.tools
+  assert.deepEqual(model._meta.ui.visibility, ['model'])
+  assert.equal(ui.inputSchema.required, undefined)
+  assert.deepEqual(ui._meta, { ui: { resourceUri: uri, visibility: ['model', 'app'] },
+    'com.google.antigravity/ui': { entrypoints: ['aux_pane', 'global'].map(type => ({ type, title: 'Live Compact' })) } })
+  assert.deepEqual(hidden._meta, { ui: { visibility: ['app'] } })
+  assert.equal(dashboard.content[0].text.split('\n').length, 2)
+  assert.equal(dashboard.structuredContent.activeSession.conversationId, null)
+})
+
+test('active session, ranged and continued reads, structured save, isolated app actions', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  const target = store(f, 'one\ntwo\nthree\n' + 'Z'.repeat(16000))
+  const checkpoint = { action: 'checkpoint', summary: 'Verified', files: ['a'], next: ['b'],
+    constraints: ['stay offline'], decisions: ['yes'], archives: [target] }
+  const [range, slice, long, saved, anchor, find, regex, overview, denied, dash] = rpc(f,
+    call(ctx, { action: 'read', target: target + '#L2-L3' }),
+    call(app, { action: 'read', target, offset: 2, limit: 1, charOffset: 1 }),
+    call(ctx, { action: 'read', target, offset: 4 }), call(ctx, checkpoint), call(ctx, { action: 'checkpoint' }),
+    call(ctx, { action: 'find', query: 'three' }), call(app, { action: 'find', query: '/TWO/i' }),
+    call(app, { action: 'overview' }), call(app, checkpoint), call(pane))
+  assert.deepEqual(range.structuredContent.lines, [{ line: 2, text: 'two' }, { line: 3, text: 'three' }])
+  assert.equal(slice.structuredContent.lines[0].text, 'wo')
+  assert.equal(long.structuredContent.nextCharOffset, 12000)
+  const [tail] = rpc(f, call(ctx, { action: 'read', target,
+    offset: long.structuredContent.nextLine, charOffset: long.structuredContent.nextCharOffset }))
+  assert.equal(tail.structuredContent.lines[0].text, 'Z'.repeat(4000))
+  assert.equal(saved.structuredContent.target, anchor.structuredContent.target)
+  assert.deepEqual(anchor.structuredContent.archives, [target])
+  assert.equal(find.structuredContent.hits[0].line, 3)
+  assert.equal(regex.structuredContent.hits[0].line, 2)
+  assert.equal(overview.structuredContent.activeSession.recallHits, 5)
+  assert.equal(overview.structuredContent.archives[0].target, target)
+  assert.ok(denied.isError)
+  assert.deepEqual(dash.structuredContent, overview.structuredContent)
+  assert.ok(!dash.content[0].text.includes(target))
+})
+
+test('explicit > metadata > environment > active, only exact pointers cross sessions', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  f.env.ANTIGRAVITY_CONVERSATION_ID = 'env'
+  const target = store(f, 'only-there\n', 'prior')
+  const [explicit, meta, env, cross, other, invalid, traversal, partial] = rpc(f,
+    call(ctx, { action: 'stats', conversationId: 'prior' }, 'meta'),
+    call(ctx, { action: 'stats' }, 'meta'), call(ctx, { action: 'stats' }),
+    call(ctx, { action: 'read', target }), call(ctx, { action: 'find', query: 'only-there' }),
+    call(ctx, { action: 'read', target: '../../outside' }),
+    call(ctx, { action: 'stats', conversationId: '../bad' }),
+    call(ctx, { action: 'find', target: target.slice(0, 20), query: 'only' }))
+  assert.deepEqual([explicit, meta, env].map(r => r.structuredContent.conversationId), ['prior', 'meta', 'env'])
+  assert.equal(cross.structuredContent.lines[0].text, 'only-there')
+  assert.deepEqual(other.structuredContent.hits, [])
+  for (const err of [invalid, traversal, partial]) assert.ok(err.isError)
+  const file = join(f.root, 'shadow', 'v3', digest('prior'), target.slice(8) + '.txt')
+  fs.writeFileSync(file, 'tampered!!\n')
+  assert.match(rpc(f, call(ctx, { action: 'read', target }))[0].content[0].text, /Integrity/)
+  fs.unlinkSync(file)
+  fs.linkSync(join(f.root, 'active-session.json'), file)
+  assert.ok(rpc(f, call(ctx, { action: 'read', target }))[0].isError)
+})
+
+test('pathological regex times out at 250 ms and server remains usable', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  store(f, 'a'.repeat(30000) + '!')
+  const start = performance.now()
+  const [fail, next] = rpc(f, call(ctx, { action: 'find', query: '/^(a+)+$/' }), call(ctx, { action: 'stats' }))
+  assert.match(fail.content[0].text, /timed out/)
+  assert.equal(next.structuredContent.archivedOutputs, 1)
+  assert.ok(performance.now() - start < 2500)
+})
+
+test('scan cap at 64 MiB and single entry cap at 8 MiB', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  assert.throws(() => store(f, Buffer.alloc(RECORD + 1)), /budget/)
+  store(f, 'oldest')
+  for (let i = 0; i < 8; i++) store(f, Buffer.alloc(RECORD, 97))
+  const [result] = rpc(f, call(ctx, { action: 'find', query: 'oldest' }))
+  assert.deepEqual(result.structuredContent, { hits: [], truncated: true, scannedBytes: 64 << 20 })
+})

@@ -1,0 +1,38 @@
+{
+  "name": "agy-live-compact",
+  "version": "0.1.0",
+  "description": "KV-aware Shadow Vault, native checkpoint recovery and MCP dashboard for Google Antigravity",
+  "license": "MIT AND Apache-2.0",
+  "author": "MerkyorLynn",
+  "repository": "github:MerkyorLynn/agy-live-compact",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "agy-live-compact": "bin/agy-live-compact.js"
+  },
+  "files": [
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "assets/",
+    "bin/",
+    "src/",
+    "rules/",
+    "skills/",
+    "LICENSE",
+    "LICENSE-PENRO",
+    "NOTICE",
+    "README.md",
+    "README.en.md"
+  ],
+  "scripts": {
+    "build:ui": "node scripts/build-ui.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.2.0",
+    "esbuild": "0.28.2",
+    "jsdom": "26.1.0"
+  }
+}

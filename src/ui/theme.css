@@ -1,0 +1,87 @@
+:root {
+  color-scheme: light dark;
+  --surface: var(--color-background-primary, light-dark(#fff, #10151c));
+  --panel: var(--color-background-secondary, light-dark(#f6f8fa, #19212b));
+  --tint: var(--color-background-tertiary, light-dark(#e8eef3, #26313e));
+  --ink: var(--color-text-primary, light-dark(#162433, #edf4fb));
+  --muted: var(--color-text-secondary, light-dark(#526275, #a7b8c8));
+  --rule: var(--color-border-primary, light-dark(#d7dfe7, #334354));
+  --teal: light-dark(#006954, #65e6c7);
+  --accent: light-dark(#205bcc, #8dbaff);
+  --error: light-dark(#b93319, #ff9a7c);
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+:root[data-theme=dark] { color-scheme: dark }
+:root[data-theme=light] { color-scheme: light }
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  font: 13px/1.45 var(--font-sans, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--surface);
+}
+main { max-width: 1024px; margin: auto; padding: clamp(12px, 4vw, 28px) }
+header, .brand, .controls, .strip, .tabs, .rate, button {
+  display: flex; align-items: center; gap: 8px;
+}
+header, .strip, .rate { justify-content: space-between; flex-wrap: wrap }
+header { margin-bottom: 18px }
+#emblem svg { width: 32px; height: 32px; display: block }
+h1 { font-size: 19px; letter-spacing: -.04em; margin: 0 }
+#status {
+  background: color-mix(in srgb, var(--teal) 10%, transparent);
+  color: var(--teal); padding: 4px 9px; font-size: 11px; font-weight: 600; border-radius: 22px;
+}
+#status::before { content: '●'; margin-right: 6px; font-size: 9px }
+button, select, input {
+  color: inherit; background: var(--surface); border: 1px solid var(--rule);
+  border-radius: 8px; min-height: 34px; padding: 6px 10px; font: inherit;
+}
+select, input { flex: 1; min-width: 0; width: 100% }
+button { cursor: pointer; font-weight: 550; justify-content: center }
+button:disabled { cursor: default; opacity: .55 }
+button:hover:enabled { background: var(--tint) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.strip, small, .unit, #message { color: var(--muted); font-size: 12px }
+.strip { margin: 8px 0 16px; overflow-wrap: anywhere }
+#model, code, .line { font: 11px/1.5 var(--mono) }
+.metrics { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+article, aside {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 13px;
+  padding: clamp(10px, 3.2vw, 18px); overflow-wrap: anywhere;
+}
+.hit { background: color-mix(in srgb, var(--teal) 6%, var(--panel)) }
+h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted) }
+strong { font-size: clamp(21px, 6vw, 30px); letter-spacing: -.045em; line-height: 1.3 }
+#rate { color: var(--teal) }
+#ring {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: conic-gradient(var(--teal) var(--hit, 0%), var(--rule) 0);
+  mask: radial-gradient(circle, transparent 46%, #000 49%);
+}
+small { display: block; margin-top: 4px }
+progress { display: block; width: 100%; height: 6px; margin: 7px 0; accent-color: var(--accent) }
+progress.high { accent-color: var(--error) }
+.tabs { margin: 20px 0 14px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
+.tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted) }
+.tabs [aria-pressed=true] { color: var(--ink); border-color: var(--teal) }
+#search { background: var(--ink); color: var(--surface); padding-inline: 16px }
+#search:hover { opacity: .85 }
+#message:empty { display: none }
+#message.error, .fail { color: var(--error) }
+.row {
+  width: 100%; display: grid; gap: 4px; text-align: left; justify-content: stretch;
+  padding: 12px 6px; border: none; border-bottom: 1px solid var(--rule); border-radius: 0;
+  overflow-wrap: anywhere;
+}
+.row .strip { margin: 0 }
+.row code { color: var(--accent) }
+.row b { font-size: 13px; color: var(--ink) }
+aside { margin-top: 14px }
+aside .strip { margin: 0 }
+aside .controls { flex-wrap: wrap }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow: auto; font: 12px/1.6 var(--mono) }
+[hidden] { display: none !important }
+@media (max-width: 359px) { .metrics { grid-template-columns: 1fr } }
+@media (min-width: 800px) { .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)) } }

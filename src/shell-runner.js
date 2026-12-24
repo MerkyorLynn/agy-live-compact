@@ -1,0 +1,155 @@
+'use strict'
+const fs = require('node:fs')
+const { isAbsolute, resolve } = require('node:path')
+const { spawn } = require('node:child_process')
+const { isUtf8 } = require('node:buffer')
+const { constants } = require('node:os')
+const { archive, makeTarget, RECORD } = require('./shadow')
+const { CAP, dataRoot, update, logError } = require('./storage')
+const { tokens } = require('./penro-policy')
+const { stage, consume } = require('./receipts')
+
+const win = process.platform === 'win32'
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+const trivial = /^(?:pwd|true|false|sleep|mkdir|rmdir|touch|chmod|mv|cp|rm|ln)(?:\s|$)/
+function wrap(input, dataDir, thresholdTokens) {
+  const { id, name, args } = input.toolCall || {}
+  const command = args?.CommandLine
+  if (name !== 'run_command' || !id || args?.IsDaemon === true || typeof command !== 'string' ||
+      !command.trim() || /shell-runner\.js|\0/i.test(command)) return {}
+  if (trivial.test(command.trim()) && !/[;&|<>\n$()]|\x60|\s-(?:\w*v|[-]verbose)/.test(command)) return {}
+  const base = input.cwd || input.workspacePaths?.[0] || process.cwd()
+  if (!base || !isAbsolute(base)) return {}
+  const cwd = resolve(base, args.Cwd || args.WorkingDirectory || '.')
+  const config = { dataDir, conversationId: input.conversationId, call: id, cwd, thresholdTokens }
+  // The outer shell must never evaluate substitutions in the original command.
+  if (win) config.command = command
+  const arg = Buffer.from(JSON.stringify(config)).toString('base64url')
+  const CommandLine = win ? 'node "' + __filename + '" ' + arg :
+    [process.execPath, __filename, arg, command].map(quote).join(' ')
+  if (Buffer.byteLength(CommandLine) > (win ? 8000 : 120000)) return {}
+  return { decision: 'allow', overwrite: { CommandLine } }
+}
+
+const diagnostic = /\b(?:err(?:ors?)?|fail(?:ed|ures?|ing)?|warn(?:ings?)?|fatal|panic|exception|traceback|not ok|denied|assertion|timeout)\b|[a-z](?:Error|Exception)\b|^\s*at /i
+function preview(command, data, target, exitCode) {
+  const text = data.toString()
+  const head = [], tail = [], notes = []
+  let lines = 0
+  for (let p = 0; p < text.length;) {
+    let end = text.indexOf('\n', p)
+    if (end < 0) end = text.length
+    const row = text.slice(p, end)
+    const prefix = '#L' + ++lines + ' '
+    if (lines <= 3) head.push(prefix + row.slice(0, 128))
+    if (notes.length < 12) {
+      const pos = row.search(diagnostic)
+      if (pos >= 0) notes.push(prefix + row.slice(Math.max(0, pos - 44), pos + 116))
+    }
+    tail.push(prefix + row.slice(-128))
+    if (tail.length > 3) tail.shift()
+    p = end + 1
+  }
+  // Avoid copying command arguments (which can include credentials) into the index.
+  const cue = command.trim().match(/^(?:[\w./-]+\/)?([\w.-]+)(?:\s|$)/)?.[1] || 'shell'
+  const commandCue = cue.slice(0, 64)
+  const total = tokens(data)
+  const cardText = [
+    '[shadow:' + target + '] ' + commandCue + ' · exit code ' + exitCode,
+    lines + ' lines · ' + data.length + ' bytes · ~' + total + ' tokens',
+    ...head, ...(notes.length ? ['Diagnostics', ...notes] : []), '…', ...tail,
+    'live_compact_context ' + JSON.stringify({ action: 'read', target: target + '#L1-L30' }) +
+      ' or ' + JSON.stringify({ action: 'find', query: 'error', target })
+  ].join('\n') + '\n'
+  return { cardText, details: { commandCue, exitCode, lines, tokens: total,
+    savedTokens: total - tokens(cardText), savedBytes: data.length - Buffer.byteLength(cardText) } }
+}
+
+function launch(command, cwd) {
+  const options = { cwd, stdio: ['inherit', 'pipe', 'pipe'] }
+  if (win) return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], options)
+  const shell = process.platform === 'darwin' && fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh'
+  return spawn(shell, ['-c', command], options)
+}
+
+async function run(config) {
+  const { dataDir, conversationId: id, call, command, cwd, thresholdTokens } = config
+  const child = launch(command, cwd)
+  const forwards = new Map()
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const fn = () => child.kill(signal)
+    process.on(signal, fn)
+    forwards.set(signal, fn)
+  }
+  let size = 0, chunks = []
+  function flush() {
+    for (const [out, data] of chunks) out.write(data)
+    chunks = []
+  }
+  for (const [stream, out] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+    stream.on('data', data => {
+      size += data.length
+      if (size <= RECORD) return void chunks.push([out, data])
+      if (chunks.length) flush()
+      if (!out.write(data)) {
+        stream.pause()
+        out.once('drain', () => stream.resume())
+      }
+    })
+  }
+  let drain
+  const [code, signal] = await new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', (...args) => resolve(args))
+    // Background children can hold the pipes open after the shell exits.
+    child.once('exit', (code, signal) => {
+      drain = setTimeout(() => {
+        for (const pipe of [child.stdout, child.stderr]) {
+          pipe.unref?.()
+          pipe.destroy()
+        }
+        resolve([code, signal])
+      }, 200)
+    })
+  }).finally(() => {
+    clearTimeout(drain)
+    for (const [signal, fn] of forwards) process.off(signal, fn)
+  })
+  process.exitCode = code ?? (128 + (constants.signals[signal] || 0))
+  let root
+  try {
+    root = dataRoot(dataDir)
+    if (!signal && size <= RECORD && Math.ceil(size / 4) > thresholdTokens) {
+      const data = Buffer.concat(chunks.map(([, b]) => b))
+      if (isUtf8(data) && !data.includes(0)) {
+        const target = makeTarget()
+        const { cardText, details } = preview(command, data, target, code)
+        if (details.savedTokens >= 250) {
+          let staged = false
+          try {
+            archive(root, id, target, data, details, CAP, () => {
+              stage(root, id, call, cardText, code)
+              staged = true
+            })
+          } catch (error) {
+            if (staged) consume(root, id, call)
+            throw error
+          }
+          process.stdout.write(cardText)
+          return
+        }
+      }
+    }
+  } catch (error) { logError(root, error) }
+  flush()
+  try { if (root) update(root, id, s => s.retained++) } catch (error) { logError(root, error) }
+}
+if (require.main === module) {
+  const config = JSON.parse(Buffer.from(process.argv[2], 'base64url'))
+  config.command ??= process.argv[3]
+  run(config).catch(error => {
+    console.error('Cannot start command:', error.code || error.name)
+    process.exitCode = 127
+  })
+}
+module.exports = { wrap, preview, run }
