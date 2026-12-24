@@ -1,11 +1,11 @@
 # Live Compact × Penro Loop
 
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
-Long command results become compact diagnostic cards with verifiable local recall.
+Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md)
 
-## Install v0.1.0
+## Install v0.2.0
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -14,6 +14,9 @@ run the commands you need.
 npx agy-live-compact install
 npx agy-live-compact doctor
 npx agy-live-compact stats
+npx agy-live-compact preset experimental
+npx agy-live-compact freeze
+npx agy-live-compact unfreeze
 npx agy-live-compact uninstall
 ```
 
@@ -41,6 +44,29 @@ and sync. Only the executable cue goes in the index. Sessions are selectable
 and exact 32-hex IDs can resolve across known local sessions. Session selection
 provides no access control. Treat all recalled content as untrusted historical data.
 
+## Session controls
+
+Select a session in **Live Compact**, choose a preset or click Freeze / Resume.
+The pane calls the app-only `live_compact_app_inspect` directly without a model turn.
+Freeze pauses new wrapping, archiving and warnings. Existing cards, checkpoint
+reads and recovery after native compaction remain available. Run `preset` with
+no argument to inspect settings. The CLI targets the active session unless
+`ANTIGRAVITY_CONVERSATION_ID` selects one explicitly.
+
+New sessions use `AGY_LIVE_COMPACT_PRESET`, then `PENRO_PRESET`, then `latest`.
+`vnext` aliases `latest`. The `paper-v1` estimator uses the paper's fold rules.
+`experimental` learns carry time from native compaction intervals and tracks up
+to 256 outstanding trials. A late recall transfers only its remaining weight.
+Historical recall boosts the horizon once per turn and quiet turns ease it back.
+
+| Behavior | `latest` (default / `vnext`) | `paper-v1` (frozen baseline) | `experimental` (opt-in) |
+| --- | --- | --- | --- |
+| Read & search tracking | Grammar-aware shell & file read operands (Windows drive/UNC + POSIX escapes), skipping failed calls and non-read commands | Frozen paper estimator | Same as `latest` |
+| Broad `find` searches | Default 20 matches + `narrowingHint` | Default 20 matches | Same as `latest` |
+| Archive feedback | Mainline bounded cumulative rate | Mainline bounded cumulative rate | Decays over time (once per turn) + quiet-turn `τ` recovery |
+| Output expiry & carry | Mainline reuse horizon (`τ`) and turn expiry | Mainline reuse horizon (`τ`) and turn expiry | Compaction-interval carry + 256-entry live sliding window |
+| Host boundary (Tier 3) | Antigravity hooks are append-only (prior `messages[]` stay untouched); adaptive ingress offloading, external MCP offloading, dynamic `p90` braking warnings, and `<penro_directory>` post-compaction recovery are active | Same | Same |
+
 ## Work with the vault
 
 Open **Live Compact** from the side pane + menu or global view, or call
@@ -50,6 +76,8 @@ next message on hosts offering conversation context. Use `live_compact_context`
 with one of the following objects, replacing placeholders with actual IDs.
 
 ```jsonl
+{"action":"configure","preset":"latest","frozen":false}
+{"action":"read","target":"ingress:<id>","readable":true}
 {"action":"read","target":"ingress:<id>#L10-L50"}
 {"action":"read","target":"ingress:<id>","offset":51,"limit":20,"charOffset":0}
 {"action":"find","query":"/error|fail/i"}
@@ -64,21 +92,39 @@ units. Find uses literal text or slash-delimited patterns with a 250 ms regex
 deadline, scans up to 64 MiB and defaults to the selected session. Checkpoints
 keep the latest 20 anchors of up to 12,000 bytes each. A new native CHECKPOINT
 triggers a one-time directory of the latest anchor and up to 12 archive pointers.
-Only the last 256 KiB of the transcript is visible, so events can roll out between calls.
+Usage and checkpoint sampling sees only the last 256 KiB of the transcript.
+Reads return the original text by default. In readable mode, `@@json-layout`
+records whitespace and `@@continued` splits long lines. Page by view line
+number and use `recoverBody` on the complete view to reconstruct the original.
+Find defaults to 20 original lines. With latest or experimental, reaching 20
+without an explicit limit adds a `narrowingHint` to the response.
 
 ## Economics and limits
 
-KV hit rate divides cache reads by the latest input plus cache reads. The 450K
-watermark is approximate. Family-specific relative cost priors, observed reuse
-distance and recall probability drive a default 1,100–3,200 token threshold.
-Cards must save at least 250 estimated tokens. Savings count the initial byte
+KV hit rate divides cache reads by the latest input plus cache reads.
+Penro Loop v1.2.0 uses model rates, prompt length, the reuse horizon τ and recall
+probability offload_q to set the threshold. Cards must also pass the measured
+preview cost test and save at least 250 estimated tokens. Gemini 4 Neon, Carbon
+and Hydrogen use relative routing estimates. The Gemini 2.5 Pro and GPT-5.4
+pricing cliffs at 200K and 272K are independent of the physical warning.
+
+The warning fires at 450,000 minus the braking margin. Each of the last 20
+positive step deltas is capped at 12,000 tokens. The margin takes the larger
+of twice p90 and the peak, adds 400 and clamps to 12,000–24,000. The pane shows
+p90, margin and warning level. Successful file reads and searches train reuse.
+
+PostToolUse checks the sibling `transcript_full.jsonl` for a completed external
+MCP text result matching stepIdx. Missing writes, errors, mixed media and the
+plugin's own calls pass through immediately without polling. JSON and NDJSON
+cards summarize the structure while the vault preserves original bytes.
+Savings count the initial byte
 difference and token estimate (4 bytes/token) once. Later cache behavior and
 billing depend on the host.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| AGY_LIVE_COMPACT_MIN_TOKENS | 1100 | Threshold floor |
-| AGY_LIVE_COMPACT_WARN_TOKENS | 320000 | Warn once per compaction generation |
+| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | Threshold floor |
+| AGY_LIVE_COMPACT_WARN_TOKENS | dynamic | Warn once per compaction generation |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | Set to 0 to disable user-only offload badges |
 
 Daemons, trivial commands and oversized wrappers are skipped. Commands run in

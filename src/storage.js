@@ -4,7 +4,7 @@ const { dirname, join, resolve, parse } = require('node:path')
 const { homedir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { economics } = require('./penro-policy')
+const { economics, observeFiles } = require('./penro-policy')
 const CAP = 256 * 1024 ** 2
 const digest = data => createHash('sha256').update(data).digest('hex')
 const win = process.platform === 'win32'
@@ -29,15 +29,20 @@ function securedDirectory(path, stat = fs.lstatSync(path, { bigint: true })) {
   const cached = securedDirs.get(resolve(path))
   return cached && stat.isDirectory() && cached.dev === stat.dev && cached.ino === stat.ino
 }
-function directory(path) {
-  try {
-    fs.mkdirSync(path, { mode: 0o700 })
-    if (win) securedDirs.delete(resolve(path))
-  } catch (e) { if (e.code !== 'EEXIST') throw e }
-  const s = fs.lstatSync(path, { bigint: win })
+function directory(path, force = false) {
+  let created = false
+  let s = fs.lstatSync(path, { bigint: win, throwIfNoEntry: false })
+  if (!s) {
+    try {
+      fs.mkdirSync(path, { mode: 0o700 })
+      created = true
+      if (win) securedDirs.delete(resolve(path))
+    } catch (e) { if (e.code !== 'EEXIST') throw e }
+    s = fs.lstatSync(path, { bigint: win })
+  }
   if (!s.isDirectory() || (!win && s.uid !== process.getuid())) throw Error('Unsafe directory')
   if (win ? !securedDirectory(path, s) : (s.mode & 0o777) !== 0o700) {
-    secure(path, true)
+    if (!win || created || force) secure(path, true)
     if (win) securedDirs.set(resolve(path), s)
   }
   return path
@@ -70,8 +75,17 @@ function atomic(file, data) {
   try {
     fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
     if (!win || !securedDirectory(dirname(file))) secure(tmp, false)
-    fs.renameSync(tmp, file)
-  } finally { fs.rmSync(tmp, { force: true }) }
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmp, file); break }
+      catch (e) {
+        if (!win || !['EPERM', 'EACCES'].includes(e.code) || attempt >= 8) throw e
+        Atomics.wait(delay, 0, 0, 5 * (attempt + 1))
+      }
+    }
+  } catch (error) {
+    fs.rmSync(tmp, { force: true })
+    throw error
+  }
 }
 const delay = new Int32Array(new SharedArrayBuffer(4))
 // Only reap the same dead owner's nonce, under a separate exclusive claim.
@@ -87,20 +101,27 @@ function recover(lock) {
   try {
     if (readFile(lock,128).toString() === owner) fs.unlinkSync(lock)
   } catch { /* another contender recovered it */ }
-  finally { fs.unlinkSync(claim) }
+  finally { try { fs.unlinkSync(claim) } catch {} }
 }
 function locked(base, fn, key = '.lock') {
   const lock = join(base, key)
+  const token = process.pid + ':' + randomUUID()
   const until = Date.now() + 10000
   for (;;) {
-    try { fs.writeFileSync(lock, process.pid+":"+randomUUID(), { mode: 0o600, flag: 'wx' }); break }
+    try { fs.writeFileSync(lock, token, { mode: 0o600, flag: 'wx' }); break }
     catch (e) {
-      if (e.code !== 'EEXIST' || Date.now() > until) throw Error('Vault busy or inaccessible')
-      recover(lock)
+      if (!['EEXIST', ...(win ? ['EACCES', 'EPERM'] : [])].includes(e.code) || Date.now() > until)
+        throw Error('Vault busy or inaccessible')
+      if (e.code === 'EEXIST') recover(lock)
       Atomics.wait(delay, 0, 0, 5)
     }
   }
-  try { return fn() } finally { fs.unlinkSync(lock) }
+  try { return fn() }
+  finally {
+    try {
+      if (!win || readFile(lock, 128).toString() === token) fs.unlinkSync(lock)
+    } catch (e) { if (e.code !== 'ENOENT') throw e }
+  }
 }
 const json = file => JSON.parse(readFile(file))
 const save = (file, value) => atomic(file, JSON.stringify(value))
@@ -110,7 +131,7 @@ function dataRoot(path) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   // Do not change permissions on an existing shared data root.
   if (!win && fs.lstatSync(dir).mode & 0o022) throw Error('Shared data directory')
-  return directory(dir)
+  return directory(dir, true)
 }
 
 function empty(id) {
@@ -122,22 +143,92 @@ function empty(id) {
   }
 }
 
-function load(root, id) {
+// One append per observed call boundary. Keep command delivery independent of
+// read telemetry. Only the session writer rotates and acknowledges a batch.
+const READ_BUDGET = 512 * 1024
+const queued = new Map()
+function recordRead(root, id, key, event) {
+  const file = join(root, 'sessions', session(id) + '.reads')
+  if (!queued.size) queueMicrotask(flushReads)
+  const rows = queued.get(file) || []
+  rows.push(JSON.stringify([randomUUID(), digest(String(key)), event]) + '\n')
+  queued.set(file, rows)
+  if (rows.length === 64) flushReads()
+}
+
+// Warm hooks send the reply before writing telemetry. A local read or a cold
+// process exit drains the same queue, so subsequent requests see the events.
+function flushReads() {
+  for (const [file, rows] of queued) appendReads(file, rows.join(''))
+  queued.clear()
+}
+function appendReads(file, data) {
+  const flags = fs.constants
+  const mode = flags.O_CREAT | flags.O_APPEND | flags.O_WRONLY |
+    (flags.O_NOFOLLOW || 0) | (flags.O_NONBLOCK || 0)
+  try {
+    directory(dirname(file))
+    const existing = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (existing && (!existing.isFile() || existing.nlink !== 1 || existing.size >= READ_BUDGET)) return
+    const fd = fs.openSync(file, mode, 0o600)
+    try {
+      const st = fs.fstatSync(fd)
+      if (!st.isFile() || st.nlink !== 1 || st.size >= READ_BUDGET) return
+      fs.writeSync(fd, data)
+    } finally { fs.closeSync(fd) }
+  } catch { /* A racing rotation can drop a sample. Never block the actual tool. */ }
+}
+
+function replayReads(s, file) {
+  if (!fs.existsSync(file)) return
+  const pending = new Map(s.pendingReads)
+  let data
+  try { data = readFile(file, READ_BUDGET * 2).toString() } catch { return }
+  const batch = digest(data)
+  if (s.readBatch === batch) return
+  s.readBatch = batch
+  for (const line of data.split('\n')) {
+    if (!line) continue
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (!Array.isArray(row) || row.length !== 3) continue
+    const [, key, event] = row
+    if (Array.isArray(event)) {
+      pending.set(key, { targets: event, step: s.calls })
+      if (pending.size > 64) pending.delete(pending.keys().next().value)
+    } else {
+      const read = pending.get(key)
+      if (read && event === true) observeFiles(s, read.targets, read.step)
+      pending.delete(key)
+    }
+  }
+  s.pendingReads = [...pending]
+  Object.assign(s, economics(s))
+}
+
+function load(root, id, writing = false) {
+  flushReads()
   const file = join(directory(join(root, 'sessions')), session(id) + '.json')
-  if (!fs.existsSync(file)) return empty(id)
-  const state = json(file)
+  const state = fs.existsSync(file) ? json(file) : empty(id)
   if (state.conversationId !== id) throw Error('Session mismatch')
+  const journal = join(dirname(file), id + '.reads')
+  const batch = journal + '.batch'
+  if (writing && !fs.existsSync(batch) && fs.existsSync(journal)) fs.renameSync(journal, batch)
+  replayReads(state, batch)
+  if (!writing) replayReads(state, journal)
   return state
 }
 
 function update(root, id, fn) {
   const dir = directory(join(root, 'sessions'))
   return locked(dir, () => {
-    const s = load(root, id)
+    const s = load(root, id, true)
     const result = fn(s)
     s.updatedAt = Date.now()
     Object.assign(s, economics(s))
     save(join(dir, id + '.json'), s)
+    const batch = join(dir, id + '.reads.batch')
+    if (fs.existsSync(batch)) fs.unlinkSync(batch)
     return result
   }, '.' + session(id) + '.lock')
 }
@@ -161,5 +252,5 @@ function logError(root, error) {
 
 module.exports = {
   CAP, digest, session, directory, regular, readFile, atomic, locked, json, save,
-  dataRoot, load, update, sessions, active, logError
+  dataRoot, load, update, recordRead, flushReads, sessions, active, logError
 }

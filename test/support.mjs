@@ -19,7 +19,7 @@ export function fixture(t, conversationId = 'local-session') {
   const root = dataRoot(join(base, 'data'))
   const env = { ...process.env, PLUGIN_DATA: root }
   for (const k of Object.keys(env)) {
-    if (k.startsWith('AGY_LIVE_COMPACT_') || k === 'ANTIGRAVITY_CONVERSATION_ID') delete env[k]
+    if (k.startsWith('AGY_LIVE_COMPACT_') || k === 'PENRO_PRESET' || k === 'ANTIGRAVITY_CONVERSATION_ID') delete env[k]
   }
   const cwd = join(base, 'work')
   fs.mkdirSync(cwd)

@@ -54,7 +54,7 @@ button:hover:enabled { background: var(--tint) }
 .strip { margin: 8px 0 16px; overflow-wrap: anywhere }
 #model, code, .line { font: 11px/1.5 var(--mono) }
 .metrics { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
-article, aside {
+article, aside, .policy {
   background: var(--panel); border: 1px solid var(--rule); border-radius: 13px;
   padding: clamp(10px, 3.2vw, 18px); overflow-wrap: anywhere;
 }
@@ -70,6 +70,16 @@ strong { font-size: clamp(21px, 6vw, 30px); letter-spacing: -.045em; line-height
 small { display: block; margin-top: 4px }
 progress { display: block; width: 100%; height: 6px; margin: 7px 0; accent-color: var(--accent) }
 progress.high { accent-color: var(--error) }
+.policy { margin-top: 10px }
+.policy label { font-weight: 600 }
+.policy dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0 6px }
+.policy dt { font-size: 11px; color: var(--muted) }
+.policy dd { margin: 2px 0 0; font-size: 15px; font-weight: 600 }
+#freeze { min-width: 6em; color: var(--teal); border-color: currentColor }
+#freeze[aria-pressed=true] { color: var(--surface); background: var(--teal) }
+#status.frozen { color: var(--accent); background: var(--tint) }
+@media (max-width: 420px) { .policy dl { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (max-width: 280px) { .policy .controls { flex-wrap: wrap } .policy select { flex-basis: 60% } }
 .tabs { margin: 20px 0 14px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
 .tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted) }
 .tabs [aria-pressed=true] { color: var(--ink); border-color: var(--teal) }
@@ -136,6 +146,24 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow
       <strong id="count">—</strong> <span class="unit">archived</span>
       <small id="recalls">Recalls</small><small id="checkpoints">Checkpoints</small>
     </article>
+  </section>
+  <section class="policy" aria-label="Penro policy">
+    <div class="controls">
+      <label for="preset">Preset</label>
+      <select id="preset" disabled>
+        <option value="latest">latest</option>
+        <option value="paper-v1">paper-v1</option>
+        <option value="experimental">experimental</option>
+      </select>
+      <button id="freeze" aria-pressed="false" disabled>Freeze</button>
+    </div>
+    <dl>
+      <div><dt>τ · Reuse</dt><dd id="tau">—</dd></div>
+      <div><dt>offload_q</dt><dd id="offload_q">—</dd></div>
+      <div><dt>p90 · Burst</dt><dd id="p90">—</dd></div>
+      <div><dt>Brake margin</dt><dd id="margin">—</dd></div>
+    </dl>
+    <small id="watermark"></small>
   </section>
   <section aria-label="Archived outputs and checkpoints">
     <div class="tabs">
@@ -12306,7 +12334,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   };
 
   // src/ui/app.js
-  var app = new JQ({ name: "Live Compact", version: "0.1.0" }, {});
+  var app = new JQ({ name: "Live Compact", version: "0.2.0" }, {});
   var $ = (id) => document.getElementById(id);
   var put = (id, value) => {
     $(id).textContent = value;
@@ -12353,7 +12381,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       if (row.createdAt) label(top, "span", time3(row.createdAt));
       if (row.snippet) label(button, "span", row.snippet, "line");
       label(button, "code", row.target);
-      if (row.lines) label(button, "span", number3(row.lines) + " lines · ~" + number3(row.savedTokens) + " saved · exit " + row.exitCode, row.exitCode ? "fail" : "unit");
+      if (row.lines) label(button, "span", number3(row.lines) + " lines · ~" + number3(row.savedTokens) + " saved · " + (row.exitCode == null ? "MCP" : "exit " + row.exitCode), row.exitCode ? "fail" : "unit");
       button.onclick = () => read(row.target, row.line || 1);
     }
   }
@@ -12366,12 +12394,49 @@ container holding the app. Specify either width or maxWidth, and either height o
     $("query").value = "";
     renderRows((name === "outputs" ? payload?.archives : payload?.checkpoints) || []);
   }
+  function renderPolicy(s2) {
+    const disabled = !selected || !app.getHostCapabilities()?.serverTools;
+    $("preset").disabled = $("freeze").disabled = disabled;
+    $("preset").value = s2.preset || "latest";
+    $("freeze").setAttribute("aria-pressed", String(!!s2.frozen));
+    put("freeze", s2.frozen ? "Resume" : "Freeze");
+    $("status").classList.toggle("frozen", !!s2.frozen);
+    put("status", !selected ? "Waiting for session" : s2.frozen ? "Frozen · Recall available" : "Active");
+    put("tau", (s2.tau ?? 10).toFixed(2) + " steps");
+    put("offload_q", percent(s2.offload_q ?? s2.q ?? 0.1));
+    put("p90", number3(s2.p90));
+    put("margin", number3(s2.brakingMargin));
+    put("watermark", s2.frozen ? "Archiving and warnings paused" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
+    put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens");
+  }
+  async function configure(settings) {
+    const id = selected;
+    $("preset").disabled = $("freeze").disabled = true;
+    try {
+      const result = await app.callServerTool({
+        name: "live_compact_app_inspect",
+        arguments: { action: "configure", conversationId: id, ...settings }
+      });
+      if (selected !== id) return;
+      if (result.isError || result.structuredContent?.conversationId !== id) {
+        throw Error(result.content?.[0]?.text || "Could not change policy");
+      }
+      Object.assign(payload.activeSession, result.structuredContent);
+      message();
+    } catch (error2) {
+      if (selected === id) message(error2.message, true);
+    } finally {
+      if (selected === id) renderPolicy(payload.activeSession);
+    }
+  }
+  $("preset").onchange = () => configure({ preset: $("preset").value });
+  $("freeze").onclick = () => configure({ frozen: !payload.activeSession.frozen });
   function render(data) {
     if (!data?.activeSession) return message("No telemetry returned. Try Refresh.", true);
     payload = data;
     const s2 = data.activeSession;
     selected = s2.conversationId;
-    put("status", selected ? "Active · Append-Only Cache Safe" : "Waiting for session");
+    renderPolicy(s2);
     const sessions = /* @__PURE__ */ new Set([selected, ...(data.recentSessions || []).map((x2) => x2.conversationId)]);
     $("session").replaceChildren();
     for (const id of sessions) {
@@ -12387,7 +12452,6 @@ container holding the app. Specify either width or maxWidth, and either height o
     put("prompt", number3(s2.promptTokens));
     $("pressure").value = s2.promptTokens || 0;
     $("pressure").classList.toggle("high", s2.promptTokens >= s2.checkpointWarnTokens);
-    put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens");
     put("saved", number3(s2.savedTokens));
     put("bytes", number3(s2.savedBytes) + " bytes total");
     const last = data.archives?.[0];
@@ -12435,7 +12499,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     $("rows").replaceChildren();
     inspect({ action: "find", conversationId: selected, query }, (data) => {
       renderRows(data.hits, true);
-      if (data.truncated) message("Result or scan limit reached. Refine your search.");
+      if (data.truncated) message(data.narrowingHint || "Result or scan limit reached. Refine your search.");
     });
   }
   $("outputs").onclick = () => switchTab("outputs");

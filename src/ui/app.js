@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
 
-const app = new App({ name: 'Live Compact', version: '0.1.0' }, {})
+const app = new App({ name: 'Live Compact', version: '0.2.0' }, {})
 const $ = id => document.getElementById(id)
 const put = (id, value) => { $(id).textContent = value }
 const number = value => (value || 0).toLocaleString('en-US')
@@ -46,7 +46,7 @@ function renderRows(items, search = false) {
     if (row.snippet) label(button, 'span', row.snippet, 'line')
     label(button, 'code', row.target)
     if (row.lines) label(button, 'span', number(row.lines) + ' lines · ~' + number(row.savedTokens) +
-      ' saved · exit ' + row.exitCode, row.exitCode ? 'fail' : 'unit')
+      ' saved · ' + (row.exitCode == null ? 'MCP' : 'exit ' + row.exitCode), row.exitCode ? 'fail' : 'unit')
     button.onclick = () => read(row.target, row.line || 1)
   }
 }
@@ -61,12 +61,51 @@ function switchTab(name) {
   renderRows((name === 'outputs' ? payload?.archives : payload?.checkpoints) || [])
 }
 
+function renderPolicy(s) {
+  const disabled = !selected || !app.getHostCapabilities()?.serverTools
+  $('preset').disabled = $('freeze').disabled = disabled
+  $('preset').value = s.preset || 'latest'
+  $('freeze').setAttribute('aria-pressed', String(!!s.frozen))
+  put('freeze', s.frozen ? 'Resume' : 'Freeze')
+  $('status').classList.toggle('frozen', !!s.frozen)
+  put('status', !selected ? 'Waiting for session' : s.frozen ? 'Frozen · Recall available' : 'Active')
+  put('tau', (s.tau ?? 10).toFixed(2) + ' steps')
+  put('offload_q', percent(s.offload_q ?? s.q ?? 0.1))
+  put('p90', number(s.p90))
+  put('margin', number(s.brakingMargin))
+  put('watermark', s.frozen ? 'Archiving and warnings paused' :
+    'Checkpoint warning at ' + number(s.checkpointWarnTokens) + ' tokens')
+  put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens')
+}
+
+async function configure(settings) {
+  const id = selected
+  $('preset').disabled = $('freeze').disabled = true
+  try {
+    const result = await app.callServerTool({ name: 'live_compact_app_inspect',
+      arguments: { action: 'configure', conversationId: id, ...settings } })
+    if (selected !== id) return
+    if (result.isError || result.structuredContent?.conversationId !== id) {
+      throw Error(result.content?.[0]?.text || 'Could not change policy')
+    }
+    Object.assign(payload.activeSession, result.structuredContent)
+    message()
+  } catch (error) {
+    if (selected === id) message(error.message, true)
+  } finally {
+    if (selected === id) renderPolicy(payload.activeSession)
+  }
+}
+
+$('preset').onchange = () => configure({ preset: $('preset').value })
+$('freeze').onclick = () => configure({ frozen: !payload.activeSession.frozen })
+
 function render(data) {
   if (!data?.activeSession) return message('No telemetry returned. Try Refresh.', true)
   payload = data
   const s = data.activeSession
   selected = s.conversationId
-  put('status', selected ? 'Active · Append-Only Cache Safe' : 'Waiting for session')
+  renderPolicy(s)
   const sessions = new Set([selected, ...(data.recentSessions || []).map(x => x.conversationId)])
   $('session').replaceChildren()
   for (const id of sessions) {
@@ -82,7 +121,6 @@ function render(data) {
   put('prompt', number(s.promptTokens))
   $('pressure').value = s.promptTokens || 0
   $('pressure').classList.toggle('high', s.promptTokens >= s.checkpointWarnTokens)
-  put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens')
   put('saved', number(s.savedTokens))
   put('bytes', number(s.savedBytes) + ' bytes total')
   const last = data.archives?.[0]
@@ -135,7 +173,7 @@ function search() {
   $('rows').replaceChildren()
   inspect({ action: 'find', conversationId: selected, query }, data => {
     renderRows(data.hits, true)
-    if (data.truncated) message('Result or scan limit reached. Refine your search.')
+    if (data.truncated) message(data.narrowingHint || 'Result or scan limit reached. Refine your search.')
   })
 }
 

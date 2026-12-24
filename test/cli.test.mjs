@@ -81,6 +81,28 @@ test('pack dry run contains only runtime files and package documentation', () =>
   const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win })
   assert.equal(p.status, 0, p.stderr)
   const [pack] = JSON.parse(p.stdout)
-  assert.equal(pack.id, 'agy-live-compact@0.1.0')
-  assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'README.en.md'].sort())
+  assert.equal(pack.id, 'agy-live-compact@0.2.0')
+  assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'CHANGELOG.md', 'README.en.md'].sort())
+})
+
+test('session CLI presets, aliases and freeze survive fresh processes and keep config untouched', t => {
+  const { cli, invoke, env, untouched } = setup(t)
+  assert.equal(invoke('freeze').status, 1)
+  env.ANTIGRAVITY_CONVERSATION_ID = 'alpha'
+  env.PENRO_PRESET = 'paper-v1'
+  assert.equal(cli('preset').preset, 'paper-v1')
+  env.AGY_LIVE_COMPACT_PRESET = 'experimental'
+  assert.equal(cli('preset').preset, 'experimental')
+  assert.equal(cli('preset', 'vnext').preset, 'latest')
+  assert.equal(cli('freeze').frozen, true)
+  for (const preset of ['latest', 'paper-v1', 'experimental']) {
+    assert.equal(cli('preset', preset).preset, preset)
+    assert.equal(cli('stats').activeSession.frozen, true)
+  }
+  assert.equal(invoke('preset', 'invalid').status, 1)
+  assert.equal(cli('unfreeze').frozen, false)
+  assert.equal(cli('stats').activeSession.preset, 'experimental')
+  env.ANTIGRAVITY_CONVERSATION_ID = 'beta'
+  assert.equal(cli('preset').frozen, false)
+  assert.equal(fs.readFileSync(untouched, 'utf8'), '{"keep":true}')
 })

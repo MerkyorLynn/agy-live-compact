@@ -45,7 +45,7 @@ test('without a workspace the runner uses the hook working directory', { skip: w
   assert.equal(p.stdout, process.cwd() + '\n')
 })
 
-for (const bytes of [4800, 24000, 46000, 128000]) {
+for (const bytes of [16000, 24000, 46000, 128000]) {
   test('private byte-exact round trip and clean post replacement at ' + bytes + ' bytes', { skip: win }, t => {
     const f = fixture(t)
     f.hook('SessionStart')
@@ -65,6 +65,7 @@ for (const bytes of [4800, 24000, 46000, 128000]) {
     assert.deepEqual(f.hook('PostToolUse', call), { overwriteResult: p.stdout })
     assert.deepEqual(f.hook('PostToolUse', call), {})
     assert.ok(f.state().savedTokens >= 250)
+    assert.deepEqual(f.state().fileReads, [])
     const id = f.input.conversationId
     const dir = join(f.root, 'shadow', 'v3', digest(id))
     const file = join(dir, target.slice(8))
@@ -140,11 +141,53 @@ test('unwritable receipt keeps verbatim data and no phantom savings', { skip: wi
 
 test('diagnostic-heavy previews must save at least 250 tokens', { skip: win }, t => {
   const f = fixture(t)
-  append(f.input, model(3))
+  append(f.input, model(3, 10, 0))
   f.hook('PreInvocation', { invocationNum: 0 })
-  const data = ('ERROR ' + '验'.repeat(125) + '\n').repeat(12)
+  const data = ('ERROR ' + '验'.repeat(145) + '\n').repeat(12)
   assert.ok(Buffer.byteLength(data) / 4 > f.state().thresholdTokens)
   fs.writeFileSync(join(f.input.cwd, 'output'), data)
   assert.equal(execute(f, 'cat output').stdout, data)
   assert.equal(f.state().retained, 1)
+})
+
+test('small outputs survive high context pressure unchanged', { skip: win }, t => {
+  const f = fixture(t)
+  append(f.input, model(1))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const body = 'z'.repeat(4800)
+  fs.writeFileSync(join(f.input.cwd, 'small'), body)
+  assert.equal(execute(f, 'cat small').stdout, body)
+  assert.equal(f.state().archivedOutputs, 0)
+})
+
+test('JSON and NDJSON cards preserve verbatim streams, malformed records stay textual', { skip: win }, t => {
+  const f = fixture(t)
+  const records = Array.from({ length: 650 }, (_, id) => ({ id, value: '汉字' }))
+  const lines = records.map(row => JSON.stringify(row))
+  const inputs = [
+    [JSON.stringify(records), /JSON array \(650\) keys: id, value\nFirst: .*"id":0.*\nLast: .*"id":649/],
+    [JSON.stringify({ schema: 1, records }), /JSON object keys: schema, records/],
+    [lines.join('\n') + '\n', /NDJSON \(650 records\) keys: id, value\nFirst: .*\nLast: .*"id":649/],
+    [lines.toSpliced(250, 1, 'broken record').join('\n'), /#L1 /]
+  ]
+  for (const [data, expected] of inputs) {
+    fs.writeFileSync(join(f.input.cwd, 'records'), data)
+    const out = execute(f, 'cat records')
+    assert.match(out.stdout, expected)
+    const target = f.state().recent[0].target
+    assert.equal(get(f.root, f.input.conversationId, target, false).data.toString(), data)
+  }
+})
+
+test('freeze after wrapping blocks new publication while preserving stdout', { skip: win }, t => {
+  const f = fixture(t)
+  const data = 'data\n'.repeat(4000)
+  fs.writeFileSync(join(f.input.cwd, 'output'), data)
+  const toolCall = tool('cat output')
+  const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
+  const cmd = run(node, ['bin/agy-live-compact.js', 'freeze', '--data-dir', f.root], { env: f.env })
+  assert.equal(cmd.status, 0, cmd.stderr)
+  assert.equal(run('/bin/sh', ['-c', wrapped], { env: f.env }).stdout, data)
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+  assert.equal(f.state().archivedOutputs, 0)
 })

@@ -1,11 +1,12 @@
-agy-live-compact 0.1.0
+agy-live-compact 0.2.0
 Copyright (c) 2026 MerkyorLynn. Original integration under MIT.
 
-Includes adaptations of Penro Loop 1.1.0 by Xiangjin Xie (向近)
+Includes adaptations of Penro Loop v1.2.0 by Xiangjin Xie (向近)
 https://github.com/muzhi-xie/penro-loop
 Penro Loop: The Endless Ascent Inside a Finite Context Window, arXiv:2612.27532.
-Apache License, Version 2.0 (LICENSE-PENRO). Changes include family priors,
-bounded reuse estimates and pressure-adjusted decisions for Antigravity.
+Apache License, Version 2.0 (LICENSE-PENRO). Adapted the estimator bank, price cards,
+ingress decisions, shell read detection and reversible structured views to
+Antigravity hooks, session files and the local Shadow Vault.
 
 File safeguards adapted from Live Compact (c) 2026 Merkyor under MIT.
 

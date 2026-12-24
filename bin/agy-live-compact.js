@@ -11,16 +11,21 @@ try {
   } })
   const config = resolve(values['config-dir'] || join(homedir(), '.gemini', 'config'))
   const data = values['data-dir'] && resolve(values['data-dir'])
-  const [action] = positionals
+  const [action, preset] = positionals
   if (values.help || !action) {
-    console.log('agy-live-compact install|doctor|stats|uninstall [--config-dir DIR] [--data-dir DIR]')
+    console.log('agy-live-compact install|doctor|stats|preset [NAME]|freeze|unfreeze|uninstall [--config-dir DIR] [--data-dir DIR]')
   } else {
-    if (positionals.length !== 1) throw Error('Expected one action')
+    if (positionals.length > (action === 'preset' ? 2 : 1)) throw Error('Expected one action')
     let result
     switch (action) {
       case 'install': result = manage(config, data); break
       case 'uninstall': result = manage(config, data, true); break
       case 'doctor': result = doctor(config, data); break
+      case 'preset':
+        result = preset === undefined ? report(config, data).activeSession : report(config, data, { preset })
+        break
+      case 'freeze':
+      case 'unfreeze': result = report(config, data, { frozen: action === 'freeze' }); break
       case 'stats': result = report(config, data); break
       default: throw Error('Unknown action')
     }

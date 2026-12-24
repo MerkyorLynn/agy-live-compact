@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process')
 const { isUtf8 } = require('node:buffer')
 const { constants } = require('node:os')
 const { archive, makeTarget, RECORD } = require('./shadow')
-const { CAP, dataRoot, update, logError } = require('./storage')
+const { CAP, dataRoot, update, logError, recordRead } = require('./storage')
 const { tokens } = require('./penro-policy')
 const { stage, consume } = require('./receipts')
 
@@ -32,6 +32,36 @@ function wrap(input, dataDir, thresholdTokens) {
 }
 
 const diagnostic = /\b(?:err(?:ors?)?|fail(?:ed|ures?|ing)?|warn(?:ings?)?|fatal|panic|exception|traceback|not ok|denied|assertion|timeout)\b|[a-z](?:Error|Exception)\b|^\s*at /i
+// Validate the whole stream, including NDJSON records outside the sample.
+function structured(text) {
+  if (!/^\s*[[{]/.test(text)) return
+  const sample = v => JSON.stringify(v).slice(0, 500)
+  const keys = v => v && typeof v === 'object' ? Object.keys(v).slice(0, 32).join(', ').slice(0, 500) : ''
+  try {
+    const obj = JSON.parse(text)
+    if (Array.isArray(obj)) {
+      if (!obj.length) return 'JSON array (0)'
+      return 'JSON array (' + obj.length + ') keys: ' + keys(obj[0]) +
+        '\nFirst: ' + sample(obj[0]) + '\nLast: ' + sample(obj.at(-1))
+    }
+    return 'JSON object keys: ' + keys(obj) + '\nSample: ' + text.trimStart().slice(0, 1000)
+  } catch { /* Try a stream of objects. */ }
+  let count = 0, first, last, schema
+  for (const [line] of text.matchAll(/[^\n]+/g)) {
+    if (!line.trim()) continue
+    if (!line.trimStart().startsWith('{')) return
+    try {
+      const record = JSON.parse(line)
+      schema ??= keys(record)
+    } catch { return }
+    last = line.slice(0, 500)
+    first ??= last
+    count++
+  }
+  if (count > 1) return 'NDJSON (' + count + ' records) keys: ' + schema +
+    '\nFirst: ' + first + '\nLast: ' + last
+}
+
 function preview(command, data, target, exitCode) {
   const text = data.toString()
   const head = [], tail = [], notes = []
@@ -54,14 +84,17 @@ function preview(command, data, target, exitCode) {
   const cue = command.trim().match(/^(?:[\w./-]+\/)?([\w.-]+)(?:\s|$)/)?.[1] || 'shell'
   const commandCue = cue.slice(0, 64)
   const total = tokens(data)
+  const body = structured(text) || [
+    ...head, ...(notes.length ? ['Diagnostics', ...notes] : []), '…', ...tail
+  ].join('\n')
   const cardText = [
-    '[shadow:' + target + '] ' + commandCue + ' · exit code ' + exitCode,
+    '[shadow:' + target + '] ' + commandCue + (exitCode === undefined ? ' · MCP' : ' · exit code ' + exitCode),
     lines + ' lines · ' + data.length + ' bytes · ~' + total + ' tokens',
-    ...head, ...(notes.length ? ['Diagnostics', ...notes] : []), '…', ...tail,
+    body,
     'live_compact_context ' + JSON.stringify({ action: 'read', target: target + '#L1-L30' }) +
       ' or ' + JSON.stringify({ action: 'find', query: 'error', target })
-  ].join('\n') + '\n'
-  return { cardText, details: { commandCue, exitCode, lines, tokens: total,
+  ].join('\n').toWellFormed() + '\n'
+  return { cardText, details: { commandCue, exitCode, lines, tokens: total, bodyTokens: tokens(body),
     savedTokens: total - tokens(cardText), savedBytes: data.length - Buffer.byteLength(cardText) } }
 }
 
@@ -119,6 +152,7 @@ async function run(config) {
   let root
   try {
     root = dataRoot(dataDir)
+    if (process.exitCode) recordRead(root, id, call, false)
     if (!signal && size <= RECORD && Math.ceil(size / 4) > thresholdTokens) {
       const data = Buffer.concat(chunks.map(([, b]) => b))
       if (isUtf8(data) && !data.includes(0)) {
@@ -135,14 +169,18 @@ async function run(config) {
             if (staged) consume(root, id, call)
             throw error
           }
-          process.stdout.write(cardText)
-          return
+          if (staged) {
+            process.stdout.write(cardText)
+            return
+          }
         }
       }
     }
   } catch (error) { logError(root, error) }
   flush()
-  try { if (root) update(root, id, s => s.retained++) } catch (error) { logError(root, error) }
+  try {
+    if (root) update(root, id, s => s.retained++)
+  } catch (error) { logError(root, error) }
 }
 if (require.main === module) {
   const config = JSON.parse(Buffer.from(process.argv[2], 'base64url'))
@@ -152,4 +190,4 @@ if (require.main === module) {
     process.exitCode = 127
   })
 }
-module.exports = { wrap, preview, run }
+module.exports = { wrap, structured, preview, run }

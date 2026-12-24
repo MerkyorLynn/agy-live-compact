@@ -1,6 +1,6 @@
 {
   "name": "agy-live-compact",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "KV-aware Shadow Vault, native checkpoint recovery and MCP dashboard for Google Antigravity",
   "license": "MIT AND Apache-2.0",
   "author": "MerkyorLynn",
@@ -23,6 +23,7 @@
     "LICENSE",
     "LICENSE-PENRO",
     "NOTICE",
+    "CHANGELOG.md",
     "README.md",
     "README.en.md"
   ],

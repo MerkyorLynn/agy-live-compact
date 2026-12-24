@@ -7,7 +7,9 @@ const html = fs.readFileSync('src/ui/dashboard.html', 'utf8')
 const target = 'ingress:' + '1'.repeat(32)
 const overview = {
   activeSession: { conversationId: 'alpha', cacheHitRate: 0.983, archivedOutputs: 2,
-    promptTokens: 412000, cacheReadTokens: 404996, savedTokens: 1230, thresholdTokens: 1105 },
+    promptTokens: 412000, cacheReadTokens: 404996, savedTokens: 1230, thresholdTokens: 3115,
+    preset: 'latest', frozen: false, tau: 13.25, offload_q: 0.125, p90: 9200, brakingMargin: 18800,
+    checkpointWarnTokens: 431200 },
   archives: [{ target, commandCue: 'cat', lines: 22, savedTokens: 1230 }],
   recentSessions: [{ conversationId: 'beta' }],
   checkpoints: [{ target: 'checkpoint:' + '2'.repeat(32), summary: 'Milestone' }]
@@ -75,6 +77,30 @@ for (const conversation of [true, false]) {
       assert.equal(call.params.arguments.action, action)
       await send({ id: call.id, result: { content: [], structuredContent: data } })
       return call.params.arguments
+    }
+    assert.equal(el('tau').textContent, '13.25 steps')
+    assert.equal(el('offload_q').textContent, '12.5%')
+    assert.equal(el('p90').textContent, '9,200')
+    assert.equal(el('margin').textContent, '18,800')
+    assert.match(el('watermark').textContent, /431,200/)
+    assert.deepEqual(Array.from(el('preset').options, opt => opt.value), ['latest', 'paper-v1', 'experimental'])
+    for (const preset of ['paper-v1', 'experimental', 'latest']) {
+      el('preset').value = preset
+      el('preset').dispatchEvent(new w.Event('change'))
+      const config = await inspect('configure', { ...overview.activeSession, preset })
+      assert.equal(config.conversationId, 'alpha')
+      assert.equal(config.preset, preset)
+      assert.equal(el('preset').value, preset)
+    }
+    for (const frozen of [true, false]) {
+      el('freeze').click()
+      assert.ok(el('freeze').disabled)
+      const config = await inspect('configure', { ...overview.activeSession, frozen })
+      assert.equal(config.frozen, frozen)
+      assert.equal(el('freeze').textContent, frozen ? 'Resume' : 'Freeze')
+      assert.equal(el('freeze').getAttribute('aria-pressed'), String(frozen))
+      assert.equal(el('search').disabled, false)
+      assert.equal(requests.some(req => req.method === 'ui/update-model-context'), false)
     }
     el('refresh').click()
     await inspect('overview', overview)

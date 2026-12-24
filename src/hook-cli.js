@@ -1,10 +1,12 @@
 'use strict'
 const fs = require('node:fs')
 const { join } = require('node:path')
-const { dataRoot, update, load, session, active, save, logError } = require('./storage')
+const { digest, dataRoot, update, recordRead, load, session, active, save, logError } = require('./storage')
 const { consume, cleanup } = require('./receipts')
 const { telemetry } = require('./telemetry')
-const { economics } = require('./penro-policy')
+const { economics, observeInvocation } = require('./penro-policy')
+const { isDirectRead, fileTargets } = require('./penro-read-targets')
+const { offloadExternal } = require('./external-mcp')
 const { wrap } = require('./shell-runner')
 
 function inject(text, markdown) {
@@ -28,8 +30,9 @@ function invocation(root, input) {
     const advanced = sample.lastCheckpointStep > s.lastCheckpointStep
     if (!advanced) delete sample.lastCheckpointStep
     if (sample.promptTokens === undefined && s.latestModel !== 'unknown') delete sample.latestModel
-    Object.assign(s, sample)
     const first = input.invocationNum === 0
+    observeInvocation(s, sample, first, advanced)
+    Object.assign(s, sample)
     const count = s.archivedOutputs - (s.turnBaseline || 0)
     if (first) s.turnBaseline = s.archivedOutputs
     if (advanced) {
@@ -37,7 +40,7 @@ function invocation(root, input) {
       delete s.warnedAt
       if (s.anchors.length || s.recent.length) return recover(s)
     }
-    if (!first || s.modelStep <= s.lastCheckpointStep) return {}
+    if (s.frozen || !first || s.modelStep <= s.lastCheckpointStep) return {}
     const { checkpointWarnTokens } = economics(s)
     const indicator = String(s.promptTokens).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' tokens · ' +
       (100 * s.cacheHitRate).toFixed(1) + '% KV cache hit'
@@ -54,8 +57,27 @@ function invocation(root, input) {
   })
 }
 
+// Save only hashed file identities and the original step. A failed completion
+// must never contribute a reuse observation, even across separate hook processes.
+function beginReads(root, id, input) {
+  const call = input.toolCall
+  const targets = fileTargets(call.name, call.args, input.cwd || input.workspacePaths?.[0] || process.cwd())
+    .map(path => path.startsWith('catalog/') ? 'catalog/' + digest(path) :
+      /^(?:ingress:|history\.txt$)/.test(path) ? path : digest(path))
+  if (!targets.length) return
+  recordRead(root, id, call.id ?? input.stepIdx ?? call.name, targets)
+}
+
+function finishReads(root, id, input) {
+  const key = input.toolCall.id ?? input.stepIdx ?? input.toolCall.name
+  const failed = input.error || input.isError || input.toolCall.isError ||
+    input.exitCode || input.toolResult?.isError || input.toolResult?.exitCode
+  recordRead(root, id, key, !failed)
+}
+
 function handle(root, input) {
   const id = session(input.conversationId)
+  const name = input.toolCall?.name
   const activate = () => save(join(root, 'active-session.json'), { conversationId: id })
   switch (input.hookEventName) {
     case 'SessionStart':
@@ -63,15 +85,19 @@ function handle(root, input) {
       activate()
       break
     case 'PreToolUse': {
-      activate()
+      if (input.error || input.isError || input.toolCall?.isError || (name !== 'run_command' && !isDirectRead(name))) return {}
+      beginReads(root, id, input)
+      if (name !== 'run_command') return {}
       const s = load(root, id)
+      if (s.frozen) return {}
+      if (active(root) !== id) activate()
       if (s.latestModel === 'unknown') s.latestModel = input.modelName
       return wrap(input, root, economics(s).thresholdTokens)
     }
     case 'PostToolUse':
-      if (input.toolCall?.name === 'run_command' && input.toolCall.id) {
-        return consume(root, id, input.toolCall.id)
-      }
+      if (name !== 'run_command' && !isDirectRead(name)) return offloadExternal(root, id, input)
+      finishReads(root, id, input)
+      if (name === 'run_command' && input.toolCall.id) return consume(root, id, input.toolCall.id)
       break
     case 'PreInvocation':
       if (input.invocationNum === 0 || active(root) !== id) activate()
