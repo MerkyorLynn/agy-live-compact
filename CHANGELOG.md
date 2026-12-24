@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.1] - 2026-12-24
+
+- Added cryptographic bundle verification for prior published `agy-live-compact` releases (`0.1.0`, `0.2.0`) so `npx agy-live-compact install` and `uninstall` upgrade or remove existing unmodified installations atomically in one command while continuing to reject tampered plugin files.
+
 ## [0.2.0] - 2026-12-24
 
 - Aligned policy estimators and model cards with Penro Loop `v1.2.0` (`arXiv:2612.27532`): added full `SessionEstimators` (`offloadAlpha` / `offloadBeta` adaptive recall probability `offload_q`, EWMA reuse horizon `τ`, Winsorized step-delta `p90` physical braking margin), tiered model tariffs and `200K` / `272K` pricing cliffs (`Gemini 4 Neon/Carbon/Hydrogen`, `Gemini 2.5`, `Claude`, `GPT`, `DeepSeek`), and all three presets (`latest` / `vnext`, `paper-v1`, `experimental`).

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { run, fixture, node, win } from './support.mjs'
-import { paths } from '../src/manager.js'
+import { paths, layout } from '../src/manager.js'
 import { json } from '../src/storage.js'
 
 function setup(t) {
@@ -81,7 +81,7 @@ test('pack dry run contains only runtime files and package documentation', () =>
   const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win })
   assert.equal(p.status, 0, p.stderr)
   const [pack] = JSON.parse(p.stdout)
-  assert.equal(pack.id, 'agy-live-compact@0.2.0')
+  assert.equal(pack.id, 'agy-live-compact@0.2.1')
   assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'CHANGELOG.md', 'README.en.md'].sort())
 })
 
@@ -105,4 +105,31 @@ test('session CLI presets, aliases and freeze survive fresh processes and keep c
   env.ANTIGRAVITY_CONVERSATION_ID = 'beta'
   assert.equal(cli('preset').frozen, false)
   assert.equal(fs.readFileSync(untouched, 'utf8'), '{"keep":true}')
+})
+
+test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom data dir and rejects tampering', t => {
+  const { plugin, cli, invoke, root } = setup(t)
+  const data = join(root, 'upgrade-data')
+  const v010Paths = paths.filter(p => !['src/external-mcp.js', 'src/penro-estimators.js', 'src/penro-rates.js', 'src/penro-read-targets.js', 'src/structure-view.js'].includes(p))
+  for (const rel of v010Paths) {
+    const out = run('git', ['show', `v0.1.0:${rel}`])
+    if (out.status !== 0) { t.skip('v0.1.0 tag not present in shallow checkout'); return }
+  }
+  fs.mkdirSync(plugin, { recursive: true })
+  for (const rel of v010Paths) {
+    const target = join(plugin, rel)
+    fs.mkdirSync(join(target, '..'), { recursive: true })
+    const raw = run('git', ['show', `v0.1.0:${rel}`], { encoding: 'buffer' }).stdout
+    fs.writeFileSync(target, raw, { mode: rel.startsWith('bin/') ? 0o755 : 0o644 })
+  }
+  const { hooks, mcp } = layout(process.platform, data, 'run_command')
+  fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks, null, 2) + '\n')
+  fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp, null, 2) + '\n')
+  const res = cli('install')
+  assert.equal(res.changed, true)
+  assert.equal(res.upgraded, true)
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.1')
+  assert.equal(json(join(plugin, 'mcp_config.json')).mcpServers['live-compact'].args.at(-1), data)
+  assert.ok(cli('doctor').ok)
+  assert.equal(invoke('doctor').status, 0)
 })

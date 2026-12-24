@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const { join, resolve, dirname, relative, sep, isAbsolute } = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { randomUUID } = require('node:crypto')
+const { createHash, randomUUID } = require('node:crypto')
 const { dataRoot, readFile, locked, json, active } = require('./storage')
 const { vaultRoot } = require('./shadow')
 const { overview, context } = require('./context')
@@ -23,18 +23,58 @@ const paths = [
 const events = ['SessionStart', 'PreToolUse', 'PostToolUse', 'PreInvocation', 'Stop']
 const launcher = './bin/run-node.sh ./src/hook-cli.js'
 const placeholder = '${PLUGIN_DATA}'
-function layout(platform, data) {
+function layout(platform, data, matcher = '*') {
   const win = platform === 'win32'
   let command = win ? 'node ./src/hook-cli.js' : launcher
   if (data) command += ' ' + Buffer.from(data).toString('base64url')
   const handler = { type: 'command', command }
   const hooks = { 'live-compact': Object.fromEntries(events.map(event =>
-    [event, event.endsWith('ToolUse') ? [{ matcher: '*', hooks: [handler] }] : [handler]])) }
+    [event, event.endsWith('ToolUse') ? [{ matcher, hooks: [handler] }] : [handler]])) }
   const args = ['${PLUGIN_ROOT}/src/mcp-server.js', '--data-dir', data || placeholder]
   if (!win) args.unshift('${PLUGIN_ROOT}/bin/run-node.sh')
   const mcp = { mcpServers: { 'live-compact': { command: win ? 'node' : '/bin/sh', args } } }
   return { hooks, mcp }
 }
+
+const priorReleases = [
+  {
+    matcher: 'run_command',
+    digests: {
+      'LICENSE': '99ac8ebcc4f41a90', 'LICENSE-PENRO': 'eaaa06edd7de98ea', 'NOTICE': '133bc371b6331a14',
+      'README.md': '83c16ba8b9fb6b86', 'assets/logo.svg': '1456f5396ec38f15',
+      'bin/agy-live-compact.js': '26c96ff54b6d089f', 'bin/run-node.sh': '0ed4a0714d4f1145',
+      'plugin.json': '2afc39c3c3a78d51', 'rules/AGENTS.md': '14fed1b5d75760f8',
+      'skills/live-compact/SKILL.md': '4f358ab026eec941', 'src/context.js': '89fbb9a8a5d4cc65',
+      'src/hook-cli.js': '157651089c624426', 'src/hook-pipe.js': 'd9d3d1fb5a73d044',
+      'src/manager.js': '3d2f508a812f28bc', 'src/mcp-server.js': '6f9edcf29d4ff299',
+      'src/penro-policy.js': 'ec1dd20df7f75e60', 'src/receipts.js': '8bdfd67c74de77ae',
+      'src/shadow.js': '7a1690eaf65fc9ac', 'src/shell-runner.js': 'f89311668e4a9b7f',
+      'src/storage.js': '068b8c3d81aabd3c', 'src/telemetry.js': 'cdd560697d9cac15',
+      'src/ui/app.js': '53c2c54deae0e7c0', 'src/ui/dashboard.html': '10cd59e0c75d5f1a',
+      'src/ui/template.html': '770ce51f92d65511', 'src/ui/theme.css': '2e179c3cfda8d34c'
+    }
+  },
+  {
+    matcher: '*',
+    digests: {
+      'LICENSE': '99ac8ebcc4f41a90', 'LICENSE-PENRO': 'eaaa06edd7de98ea', 'NOTICE': '78035cbec001ff04',
+      'README.md': '6d15e09001bf30b7', 'assets/logo.svg': '1456f5396ec38f15',
+      'bin/agy-live-compact.js': 'cb95a40a9d761951', 'bin/run-node.sh': '0ed4a0714d4f1145',
+      'plugin.json': 'bf328c4e9882f627', 'rules/AGENTS.md': '14fed1b5d75760f8',
+      'skills/live-compact/SKILL.md': '4f358ab026eec941', 'src/context.js': '556b2259f14a45f6',
+      'src/external-mcp.js': 'e31f159a2a43861c', 'src/hook-cli.js': 'c3ff6c5c56eec7dd',
+      'src/hook-pipe.js': 'd9d3d1fb5a73d044', 'src/manager.js': '71b1ce3de1dc8c4f',
+      'src/mcp-server.js': 'ff2257830d3dd04a', 'src/penro-estimators.js': 'd505309cc52c3b7f',
+      'src/penro-policy.js': 'd3f6bb0eda0bbff8', 'src/penro-rates.js': '1e8bd008160135df',
+      'src/penro-read-targets.js': '20f235309f6137b9', 'src/receipts.js': '8bdfd67c74de77ae',
+      'src/shadow.js': '1c0f8452f2e80fca', 'src/shell-runner.js': 'd3eddf0d3d41c3f8',
+      'src/storage.js': '3392b6b384c54237', 'src/structure-view.js': '305d70eca1691905',
+      'src/telemetry.js': 'cdd560697d9cac15', 'src/ui/app.js': '7d811c31115bd76d',
+      'src/ui/dashboard.html': '8ff85a07a898aae5', 'src/ui/template.html': '9b5404e332f8ac60',
+      'src/ui/theme.css': '03afb9e2ba81d2b3'
+    }
+  }
+]
 
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
@@ -55,7 +95,7 @@ function verify(dir, entries) {
   const walk = (base, prefix) => {
     for (const sub of fs.readdirSync(base, { withFileTypes: true })) {
       const key = prefix + sub.name
-      if (sub.isDirectory() && paths.some(p => p.startsWith(key + '/'))) {
+      if (sub.isDirectory() && [...entries.keys()].some(p => p.startsWith(key + '/'))) {
         walk(join(base, sub.name), key + '/')
       } else if (!sub.isFile() || !entries.has(key)) throw Error('Unexpected plugin file')
     }
@@ -65,6 +105,39 @@ function verify(dir, entries) {
     if (!readFile(join(dir, path)).equals(bytes)) throw Error('Modified plugin file: ' + path)
   }
   if (process.platform !== 'win32') fs.accessSync(join(dir, 'bin/run-node.sh'), fs.constants.X_OK)
+}
+function verifyPrior(dir, data) {
+  safeFolder(dir)
+  for (const rel of priorReleases) {
+    const keys = new Set(['hooks.json', 'mcp_config.json', ...Object.keys(rel.digests)])
+    try {
+      const seen = []
+      const walk = (base, prefix) => {
+        for (const sub of fs.readdirSync(base, { withFileTypes: true })) {
+          const key = prefix + sub.name
+          if (sub.isDirectory() && [...keys].some(p => p.startsWith(key + '/'))) {
+            walk(join(base, sub.name), key + '/')
+          } else if (!sub.isFile() || !keys.has(key)) throw Error('Unexpected plugin file')
+          else seen.push(key)
+        }
+      }
+      walk(dir, '')
+      if (seen.length !== keys.size) continue
+      const spec = layout(process.platform, data, rel.matcher)
+      if (!same(json(join(dir, 'hooks.json')), spec.hooks)) continue
+      if (!same(json(join(dir, 'mcp_config.json')), spec.mcp)) continue
+      let ok = true
+      for (const [path, prefix] of Object.entries(rel.digests)) {
+        const digest = createHash('sha256').update(readFile(join(dir, path))).digest('hex').slice(0, 16)
+        if (digest !== prefix) { ok = false; break }
+      }
+      if (ok) {
+        if (process.platform !== 'win32') fs.accessSync(join(dir, 'bin/run-node.sh'), fs.constants.X_OK)
+        return true
+      }
+    } catch {}
+  }
+  return false
 }
 function installedData(dir) {
   if (!fs.existsSync(dir)) return
@@ -82,7 +155,17 @@ function manage(config, data, remove = false) {
   safeFolder(parent)
   return locked(parent, () => {
     const present = fs.existsSync(dest)
-    if (present) verify(dest, bundle(data ?? installedData(dest)))
+    const effectiveData = data ?? (present ? installedData(dest) : undefined)
+    const entries = bundle(effectiveData)
+    let currentMatch = false
+    if (present) {
+      try {
+        verify(dest, entries)
+        currentMatch = true
+      } catch (error) {
+        if (!verifyPrior(dest, effectiveData)) throw error
+      }
+    }
     if (remove) {
       if (present) {
         const retired = join(parent, '.' + name + '-' + randomUUID())
@@ -91,12 +174,11 @@ function manage(config, data, remove = false) {
       }
       return { changed: present, dataPreserved: true }
     }
-    if (present) return { changed: false, plugin: dest }
+    if (currentMatch) return { changed: false, plugin: dest }
     if (data && !relative(dest, data).startsWith('..' + sep) && !isAbsolute(relative(dest, data))) {
       throw Error('Keep data outside the plugin')
     }
     if (data || process.env.PLUGIN_DATA) vaultRoot(dataRoot(data))
-    const entries = bundle(data)
     const temp = fs.mkdtempSync(join(parent, '.' + name + '-'))
     try {
       for (const [path, bytes] of entries) {
@@ -105,6 +187,18 @@ function manage(config, data, remove = false) {
         fs.writeFileSync(target, bytes, { flag: 'wx', mode: path.startsWith('bin/') ? 0o755 : 0o644 })
       }
       verify(temp, entries)
+      if (present) {
+        const retired = join(parent, '.' + name + '-' + randomUUID())
+        fs.renameSync(dest, retired)
+        try {
+          fs.renameSync(temp, dest)
+        } catch (error) {
+          fs.renameSync(retired, dest)
+          throw error
+        }
+        fs.rmSync(retired, { force: true, recursive: true })
+        return { changed: true, upgraded: true, plugin: dest }
+      }
       fs.renameSync(temp, dest)
     } finally { fs.rmSync(temp, { force: true, recursive: true }) }
     return { changed: true, plugin: dest }
