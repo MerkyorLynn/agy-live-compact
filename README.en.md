@@ -1,5 +1,9 @@
 # Live Compact × Penro Loop
 
+<p align="center">
+  <img src="docs/penro-v120-parity-matrix.png" alt="Live Compact × Penro Loop v1.2.0 Capability Matrix" width="100%">
+</p>
+
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane

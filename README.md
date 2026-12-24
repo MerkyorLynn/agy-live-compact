@@ -1,10 +1,14 @@
 # Live Compact × Penro Loop
 
+<p align="center">
+  <img src="docs/penro-v120-parity-matrix.png" alt="Live Compact × Penro Loop v1.2.0 Capability Matrix" width="100%">
+</p>
+
 Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将较长的
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.0 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.1 · Node.js 22+
 
 ## 安装与检查
 
