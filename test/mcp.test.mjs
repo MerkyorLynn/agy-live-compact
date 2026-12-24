@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fixture, node, run } from './support.mjs'
 import { archive, makeTarget, RECORD } from '../src/shadow.js'
 import { digest } from '../src/storage.js'
+import { readable, recoverBody } from '../src/structure-view.js'
 
 const uri = 'ui://live-compact/dashboard.html'
 const mimeType = 'text/html;profile=mcp-app'
@@ -123,4 +124,50 @@ test('scan cap at 64 MiB and single entry cap at 8 MiB', t => {
   for (let i = 0; i < 8; i++) store(f, Buffer.alloc(RECORD, 97))
   const [result] = rpc(f, call(ctx, { action: 'find', query: 'oldest' }))
   assert.deepEqual(result.structuredContent, { hits: [], truncated: true, scannedBytes: 64 << 20 })
+})
+
+test('reversible layout and continuation with lossless numbers, Unicode and original spacing', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  const body = ' {"number": 99071992547409931,"v":["' + '😀'.repeat(1250) + '",2e+8]}\n'
+  for (const text of [body, '@@json-layout []\n{"x":3}', '@@continued 2\nabc', '汉'.repeat(5000), '[false,null,{},[]]']) {
+    assert.equal(recoverBody(readable(text)), text)
+  }
+  const target = store(f, body)
+  const [view, raw] = rpc(f, call(ctx, { action: 'read', target, readable: true }),
+    call(ctx, { action: 'read', target, readable: false }))
+  const joinLines = result => result.structuredContent.lines.map(x => x.text).join('\n') +
+    (result.structuredContent.trailingNewline ? '\n' : '')
+  assert.match(joinLines(view), /^@@json-layout .*\n[\s\S]+@@continued /)
+  assert.equal(recoverBody(joinLines(view)), body)
+  assert.equal(joinLines(raw), body)
+})
+
+test('MCP configuration, frozen recall, narrowing defaults and strict input validation', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  const target = store(f, 'entry\n'.repeat(28))
+  const find = { action: 'find', target, query: 'entry' }
+  const configure = options => ({ action: 'configure', ...options })
+  const results = rpc(f, call(ctx, { action: 'checkpoint', summary: 'retained' }),
+    call(ctx, configure({ frozen: true, preset: 'vnext' })), call(ctx, find), call(ctx, { ...find, limit: 20 }),
+    call(app, configure({ preset: 'paper-v1' })), call(app, find), call(ctx, { action: 'checkpoint' }),
+    call(app, configure({ preset: 'experimental' })), call(ctx, find),
+    call(app, { action: 'read', target, limit: 1 }), call(ctx, configure({ frozen: false })),
+    call(ctx, configure({ frozen: 'false' })), call(app, configure({ preset: 'other' })), call(ctx, configure({})))
+  const [, frozen, latest, explicit, paper, noHint, checkpoint, exp, withHint, raw, resumed] =
+    results.map(r => r.structuredContent)
+  assert.equal(frozen.preset, 'latest')
+  assert.equal(frozen.frozen, true)
+  assert.equal(latest.hits.length, 20)
+  assert.match(latest.narrowingHint, /offset 21/)
+  assert.equal(explicit.narrowingHint, undefined)
+  assert.equal(paper.preset, 'paper-v1')
+  assert.equal(noHint.narrowingHint, undefined)
+  assert.equal(checkpoint.summary, 'retained')
+  assert.equal(exp.frozen, true)
+  assert.match(withHint.narrowingHint, /Narrow/)
+  assert.equal(raw.lines[0].text, 'entry')
+  assert.equal(resumed.frozen, false)
+  assert.ok(results.slice(-3).every(r => r.isError))
 })

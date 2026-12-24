@@ -1,10 +1,10 @@
 # Live Compact × Penro Loop
 
 Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将较长的
-`run_command` 输出保存在本机，在上下文中留下诊断行、退出码和召回指针。
+`run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.1.0 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.0 · Node.js 22+
 
 ## 安装与检查
 
@@ -14,6 +14,9 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 npx agy-live-compact install
 npx agy-live-compact doctor
 npx agy-live-compact stats
+npx agy-live-compact preset experimental
+npx agy-live-compact freeze
+npx agy-live-compact unfreeze
 npx agy-live-compact uninstall
 ```
 
@@ -37,6 +40,27 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 精确的 32 位十六进制 ID 允许跨本机已登记会话读取，知道 ID 的调用方可能读到其他
 会话的内容。会话选择器也可显式切换，不能作为访问控制。历史文本一律按数据处理。
 
+## 会话控制
+
+在 **Live Compact** 侧栏选择会话，切换 Preset 或点击 Freeze / Resume。
+面板直接调用应用专用的 `live_compact_app_inspect`，无需模型生成消息。
+冻结会暂停新命令包装、归档和预警。已有卡片、检查点与原生压缩后的恢复仍可用。
+命令行 `preset` 不带参数时显示当前设置。命令默认使用活动会话，可通过
+`ANTIGRAVITY_CONVERSATION_ID` 指定会话。
+
+新会话依次读取 `AGY_LIVE_COMPACT_PRESET`、`PENRO_PRESET` 和默认值 `latest`。
+`vnext` 等同于 `latest`。`paper-v1` 使用论文版折叠估计。`experimental` 根据原生压缩
+间隔估算输出驻留步数，保留最近 256 个待结算归档试验，迟到的重读按剩余权重计入。
+该预设每轮最多计一次历史回查反馈，安静轮次会让重用间隔逐步回归基线。
+
+| 行为维度 | `latest`（默认 / `vnext`） | `paper-v1`（论文冻结基线） | `experimental`（可选实验） |
+| --- | --- | --- | --- |
+| 归档与文件重读识别 | 识别 `read_file` / `view_file` / `grep_search` 与 Shell 读取操作数，过滤报错调用与非读命令（支持 Windows 盘符/UNC 与 POSIX 转义） | 论文版有界估计器 | 同 `latest` |
+| 宽泛检索（`find`） | 默认上限 20 条匹配并附带 `narrowingHint` 续读提示 | 默认返回前 20 条（无附加提示） | 同 `latest` |
+| 归档回访反馈 | 主线累计比率（分母有界） | 主线累计比率（分母有界） | 按用户轮去重并随时间衰减，安静轮次 `τ` 平滑回落 |
+| 输出过期与驻留步数 | 主线复用周期 `τ` 与轮次过期 | 主线复用周期 `τ` 与轮次过期 | 按原生压缩间隔估算驻留步数，维护 256 条跨轮滑动窗口 |
+| 宿主历史边界（Tier 3） | Antigravity 默认订阅 Hook 为 append-only（不改写前序 `messages[]`）；大输出入站卸载、动态 `p90` 刹车预警与原生压缩后 `<penro_directory>` 恢复全量生效 | 同左 | 同左 |
+
 ## 查看与恢复
 
 从侧栏 “+” 或全局入口打开 **Live Compact**，也可以调用
@@ -47,6 +71,8 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 | 目的 | 参数 |
 | --- | --- |
 | 查看第 10 至 50 行 | `{"action":"read","target":"ingress:<id>#L10-L50"}` |
+| 读取可逆 JSON 视图 | `{"action":"read","target":"ingress:<id>","readable":true}` |
+| 配置当前会话 | `{"action":"configure","preset":"latest","frozen":false}` |
 | 续读 | `{"action":"read","target":"ingress:<id>","offset":51,"limit":20,"charOffset":0}` |
 | 查找 | `{"action":"find","query":"/error/i"}` 或普通字符串 |
 | 保存锚点 | `{"action":"checkpoint","summary":"已通过测试","decisions":["保留接口"],"constraints":["仅离线"],"files":["src/a.js"],"next":["复查"]}` |
@@ -57,19 +83,33 @@ nextCharOffset 续读，字符位置从 0 开始。单次最多 200 行、12,000
 代码单元。正则限时 250 ms，每次最多扫描 64 MiB。默认查询所选会话。
 锚点可加 `archives` 字符串数组，单条最多 12,000 字节，保留最近 20 条。
 检测到新的原生 CHECKPOINT 时，一次性注入最近锚点及最多 12 个归档指针。
-只读取转录末尾 256 KiB，若两次调用间写入太多则可能错过事件。
+模型用量与检查点只读取转录末尾 256 KiB，较早事件可能已移出范围。
+默认读取原文。`readable` 视图中的 `@@json-layout` 保存原始空白，`@@continued`
+分段显示长行。按视图行号翻页，完整视图可用 `recoverBody` 还原。
+`find` 默认返回 20 条原文匹配。在 latest 和 experimental 下，未指定 limit
+且达到上限时会附带 `narrowingHint`。
 
 ## 成本和边界
 
 缓存命中率取自最近模型步骤的缓存读取量除以输入与缓存读取之和。
-450K 是压力参考线。Penro 用模型族相对成本、在线重用间隔和重读概率估计阈值，
-默认约 1,100–3,200 tokens。保留卡片后至少净省 250 tokens 才归档。
+Penro Loop v1.2.0 根据模型费率、上下文长度、重用间隔 τ 与重读概率 offload_q
+计算归档阈值，再按实际预览成本判断，至少净省 250 tokens 才归档。Gemini 4
+使用 Neon、Carbon、Hydrogen 的相对费率估计。Gemini 2.5 Pro 与 GPT-5.4 的
+价格分界分别为 200K、272K，独立于物理预警线。
+
+预警线为 450,000 减去制动余量。最近 20 次正增长各自限幅到 12,000 tokens，
+用两倍 p90 与窗口最大值中的较大者加 400，再限制到 12,000–24,000。
+面板显示当前 p90、余量与预警线。读取文件和搜索会在调用成功后更新重用统计。
+
+外部 MCP 工具仅在 PostToolUse 时读取同目录的 `transcript_full.jsonl`。
+只接受匹配 stepIdx 的完整成功文本，跳过本插件自身、错误、混合媒体和未落盘结果，
+不轮询。JSON 和 NDJSON 卡片提供结构预览，原始数据保存在 Shadow Vault。
 每 4 字节估算 1 token，面板只累计首次替换的差额，不预测账单或后续缓存命中。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| AGY_LIVE_COMPACT_MIN_TOKENS | 1100 | 归档阈值下限 |
-| AGY_LIVE_COMPACT_WARN_TOKENS | 320000 | 每次压缩周期至多提醒一次 |
+| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | 归档阈值下限 |
+| AGY_LIVE_COMPACT_WARN_TOKENS | 动态 | 每次压缩周期至多提醒一次 |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | 设为 0 关闭仅用户可见的归档提示 |
 
 守护进程、简单内置命令和超长包装参数跳过。macOS 用 zsh，其他 Unix 用 sh，

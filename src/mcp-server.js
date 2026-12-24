@@ -11,7 +11,9 @@ const resource = { uri, name: 'Live Compact Dashboard', mimeType, _meta: { ui: {
 const text = { type: 'string' }
 const texts = { type: 'array', items: text }
 const selection = { conversationId: text }
-const ranges = { ...selection, target: text, query: text,
+const boolean = { type: 'boolean' }
+const ranges = { ...selection, target: text, query: text, readable: boolean, frozen: boolean,
+  preset: { type: 'string', enum: ['latest', 'vnext', 'paper-v1', 'experimental'] },
   offset: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 200 },
   charOffset: { type: 'integer', minimum: 0 } }
 function schema(properties, actions) {
@@ -22,9 +24,9 @@ function schema(properties, actions) {
 const tools = [
   {
     name: 'live_compact_context',
-    description: 'Read historical data with ingress:<id>#L10-L50 or one-based offset and zero-based charOffset. Find literal or /regex/i. Checkpoint saves with summary or loads without it. Stats returns current counters.',
+    description: 'Read historical data with ingress:<id>#L10-L50 or one-based offset and zero-based charOffset. Find literal or /regex/i. Checkpoint saves with summary or loads without it. Use readable for reversible JSON layout. Configure changes preset or frozen in this session. Stats returns current counters.',
     inputSchema: schema({ ...ranges, summary: text, decisions: texts, constraints: texts,
-      files: texts, next: texts, archives: texts }, ['read', 'find', 'checkpoint', 'stats']),
+      files: texts, next: texts, archives: texts }, ['read', 'find', 'checkpoint', 'stats', 'configure']),
     _meta: { ui: { visibility: ['model'] } }
   },
   {
@@ -38,8 +40,8 @@ const tools = [
     }
   },
   {
-    name: 'live_compact_app_inspect', description: 'Refresh telemetry or inspect historical data in the pane.',
-    inputSchema: schema(ranges, ['overview', 'read', 'find']),
+    name: 'live_compact_app_inspect', description: 'Configure the session, refresh telemetry or inspect historical data in the pane.',
+    inputSchema: schema(ranges, ['overview', 'read', 'find', 'configure']),
     _meta: { ui: { visibility: ['app'] } }
   }
 ]
@@ -50,7 +52,8 @@ function validate(schema, args) {
   for (const [key, value] of Object.entries(args)) {
     if (!Object.hasOwn(schema.properties, key)) throw Error('Unknown argument')
     const spec = schema.properties[key]
-    const valid = spec.type === 'array' ? Array.isArray(value) && value.every(v => typeof v === 'string') :
+    const valid = spec.type === 'boolean' ? typeof value === 'boolean' :
+      spec.type === 'array' ? Array.isArray(value) && value.every(v => typeof v === 'string') :
       spec.type === 'integer' ? Number.isSafeInteger(value) && value >= spec.minimum && !(value > spec.maximum) :
         typeof value === 'string' && (!spec.enum || spec.enum.includes(value))
     if (!valid) throw Error('Invalid argument')
@@ -84,7 +87,7 @@ function dispatch(root, method, params = {}) {
     case 'initialize': {
       const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
       return { protocolVersion: versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0],
-        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'live-compact', version: '0.1.0' } }
+        capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'live-compact', version: '0.2.0' } }
     }
     case 'server/discover':
     case 'ping': return {}

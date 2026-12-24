@@ -1,7 +1,7 @@
 {
   "name": "agy-live-compact",
   "displayName": "Live Compact",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Live Compact × Penro Loop for Google Antigravity: KV-cache-aware command output offloading, lossless Shadow Vault recall, compaction checkpoints, and a live side-pane telemetry dashboard.",
   "logo": "assets/logo.svg",
   "author": {

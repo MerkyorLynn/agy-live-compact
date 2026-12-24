@@ -43,6 +43,24 @@
       <small id="recalls">Recalls</small><small id="checkpoints">Checkpoints</small>
     </article>
   </section>
+  <section class="policy" aria-label="Penro policy">
+    <div class="controls">
+      <label for="preset">Preset</label>
+      <select id="preset" disabled>
+        <option value="latest">latest</option>
+        <option value="paper-v1">paper-v1</option>
+        <option value="experimental">experimental</option>
+      </select>
+      <button id="freeze" aria-pressed="false" disabled>Freeze</button>
+    </div>
+    <dl>
+      <div><dt>τ · Reuse</dt><dd id="tau">—</dd></div>
+      <div><dt>offload_q</dt><dd id="offload_q">—</dd></div>
+      <div><dt>p90 · Burst</dt><dd id="p90">—</dd></div>
+      <div><dt>Brake margin</dt><dd id="margin">—</dd></div>
+    </dl>
+    <small id="watermark"></small>
+  </section>
   <section aria-label="Archived outputs and checkpoints">
     <div class="tabs">
       <button id="outputs" aria-pressed="true">Archived Outputs</button>

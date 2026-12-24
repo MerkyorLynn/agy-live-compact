@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const { join } = require('node:path')
 const { randomBytes } = require('node:crypto')
 const { CAP, digest, directory, regular, atomic, readFile, session, update, sessions } = require('./storage')
-const { observeRecall } = require('./penro-policy')
+const { observeRecall, registerOffload, worthOffloading } = require('./penro-policy')
 
 const RECORD = 8 * 1024 ** 2
 const exact = /^ingress:([0-9a-f]{32})$/
@@ -47,6 +47,8 @@ function archive(root, id, target, body, details, cap = CAP, publish) {
   if (body.length > RECORD || cap > CAP || !(cap > 0)) throw Error('Over budget')
   const dir = directory(folder(root, id))
   return update(root, id, s => {
+    if (s.frozen || (details.bodyTokens !== undefined && !worthOffloading(s, details))) return false
+    if (details.sourceKey && s.recent.some(r => r.sourceKey === details.sourceKey)) return false
     const paths = files(dir, target)
     if (fs.existsSync(paths.meta) || fs.existsSync(paths.txt)) throw Error('Duplicate target')
     const row = { ...details, target, createdAt: Date.now(), bytes: body.length, calls: s.calls }
@@ -76,9 +78,11 @@ function archive(root, id, target, body, details, cap = CAP, publish) {
     }
     s.vaultBytes = size
     s.recent = [row, ...s.recent].slice(0, 100)
+    registerOffload(s, target)
     s.archivedOutputs++
     s.savedTokens += row.savedTokens
     s.savedBytes += row.savedBytes
+    return true
   })
 }
 

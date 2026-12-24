@@ -3,7 +3,8 @@ const { randomBytes } = require('node:crypto')
 const { Script } = require('node:vm')
 const { session, update, sessions, load } = require('./storage')
 const { exact, get, locate, list, hit } = require('./shadow')
-const { economics } = require('./penro-policy')
+const { economics, bank, configure } = require('./penro-policy')
+const { readable } = require('./structure-view')
 
 const SCAN = 64 * 1024 ** 2
 function positive(n, fallback, min = 1) {
@@ -14,7 +15,8 @@ function positive(n, fallback, min = 1) {
 
 function stats(root, id) {
   const s = id ? load(root, id) : {}
-  const { anchors, recent, recentReads, turnBaseline, ...counters } = s
+  const { anchors, recent, recentReads, fileReads, pendingReads, readBatch, pendingOffloads,
+    estimators, turnBaseline, ...counters } = s
   return { ...counters, ...economics(s), conversationId: id ?? null }
 }
 
@@ -35,6 +37,10 @@ function checkpoint(root, id, args) {
     const item = !args.target || args.target === 'checkpoint' ? anchors[0] :
       anchors.find(c => c.target === args.target)
     if (!item) throw Error('No saved checkpoint')
+    update(root, id, state => {
+      const est = bank(state)
+      est.observeReuse(est.getTau(), true)
+    })
     return item
   }
   if (typeof args.summary !== 'string' || !args.summary.trim()) throw Error('Provide a summary')
@@ -65,8 +71,10 @@ function read(root, id, args) {
   let column = positive(args.charOffset, 0, 0)
   const owner = locate(root, id, target)
   const { data, meta } = get(root, owner, target, false)
-  const text = data.toString()
+  const raw = data.toString()
+  const text = args.readable ? readable(raw) : raw
   const out = { target, lines: [], trailingNewline: text.endsWith('\n') }
+  if (args.readable) out.readable = true
   let room = 12000
   for (let p = 0, line = 1; p < text.length && line <= last; line++) {
     let end = text.indexOf('\n', p)
@@ -125,7 +133,7 @@ function find(root, id, args) {
     id = locate(root, id, target)
   }
   const rows = target ? [{ target }] : list(root, session(id))
-  const limit = Math.min(positive(args.limit, 30), 200)
+  const limit = Math.min(positive(args.limit, 20), 200)
   let skip = positive(args.offset, 1) - 1
   let scannedBytes = 0, truncated = false
   const hits = []
@@ -148,12 +156,20 @@ function find(root, id, args) {
     }
     if (hits.length >= limit) { truncated = true; break }
   }
-  return { hits, scannedBytes, truncated }
+  const result = { hits, scannedBytes, truncated }
+  if (args.limit === undefined && hits.length === 20 && economics(load(root, id)).preset !== 'paper-v1') {
+    result.narrowingHint = '20 matches returned. Narrow the query or target, or continue with offset ' +
+      ((args.offset ?? 1) + hits.length) + '.'
+  }
+  return result
 }
 
 function context(root, id, args) {
   if (id) session(id)
   switch (args.action) {
+    case 'configure':
+      update(root, session(id), s => configure(s, args))
+      return stats(root, id)
     case 'stats': return stats(root, id)
     case 'overview': return overview(root, id)
     case 'checkpoint': return checkpoint(root, session(id), args)

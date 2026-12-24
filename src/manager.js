@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { dataRoot, readFile, locked, json, active } = require('./storage')
 const { vaultRoot } = require('./shadow')
-const { overview } = require('./context')
+const { overview, context } = require('./context')
 const { uri, mimeType, tools, resource } = require('./mcp-server')
 const { isDeepStrictEqual: same } = require('node:util')
 
@@ -15,7 +15,8 @@ const paths = [
   'plugin.json', 'hooks.json', 'mcp_config.json', 'assets/logo.svg', 'bin/run-node.sh',
   'bin/agy-live-compact.js', 'rules/AGENTS.md', 'skills/live-compact/SKILL.md',
   'LICENSE', 'LICENSE-PENRO', 'NOTICE', 'README.md',
-  ...['storage', 'shadow', 'penro-policy', 'receipts', 'telemetry', 'shell-runner',
+  ...['storage', 'shadow', 'penro-policy', 'penro-estimators', 'penro-rates',
+    'penro-read-targets', 'structure-view', 'external-mcp', 'receipts', 'telemetry', 'shell-runner',
     'hook-cli', 'hook-pipe', 'context', 'mcp-server', 'manager'].map(n => 'src/' + n + '.js'),
   ...['app.js', 'dashboard.html', 'theme.css', 'template.html'].map(n => 'src/ui/' + n)
 ]
@@ -28,7 +29,7 @@ function layout(platform, data) {
   if (data) command += ' ' + Buffer.from(data).toString('base64url')
   const handler = { type: 'command', command }
   const hooks = { 'live-compact': Object.fromEntries(events.map(event =>
-    [event, event.endsWith('ToolUse') ? [{ matcher: 'run_command', hooks: [handler] }] : [handler]])) }
+    [event, event.endsWith('ToolUse') ? [{ matcher: '*', hooks: [handler] }] : [handler]])) }
   const args = ['${PLUGIN_ROOT}/src/mcp-server.js', '--data-dir', data || placeholder]
   if (!win) args.unshift('${PLUGIN_ROOT}/bin/run-node.sh')
   const mcp = { mcpServers: { 'live-compact': { command: win ? 'node' : '/bin/sh', args } } }
@@ -152,10 +153,15 @@ function doctor(config, data) {
   }
   return { ok: Object.values(checks).every(Boolean), checks }
 }
-function report(config, data) {
+function report(config, data, settings) {
   const dir = join(config, 'plugins', name)
   const root = dataRoot(data || installedData(dir))
-  return overview(root, process.env.ANTIGRAVITY_CONVERSATION_ID || active(root))
+  const id = process.env.ANTIGRAVITY_CONVERSATION_ID || active(root)
+  if (settings) {
+    if (!id) throw Error('No active session')
+    return context(root, id, { action: 'configure', ...settings })
+  }
+  return overview(root, id)
 }
 
 module.exports = { manage, doctor, report, layout, paths }

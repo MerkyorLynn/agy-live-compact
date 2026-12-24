@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { fixture, node, model, append, tool } from './support.mjs'
+import { handle } from '../src/hook-cli.js'
 
 test('private warm launch, concurrent writers, multiline and long fallback, EOF teardown',
   { skip: process.platform !== 'darwin', timeout: 15000 }, async t => {
@@ -48,3 +49,20 @@ test('private warm launch, concurrent writers, multiline and long fallback, EOF 
     assert.deepEqual(await invoke(input), {})
     assert.equal(f.state().calls, 4)
   })
+
+test('wildcard fast paths do not write state or wait for a transcript flush', t => {
+  const f = fixture(t)
+  const cases = [
+    { hookEventName: 'PreToolUse', toolCall: { name: 'edit_file' } },
+    { hookEventName: 'PostToolUse', toolCall: { name: 'write_file' } },
+    { hookEventName: 'PostToolUse', stepIdx: 12, toolCall: { name: 'call_mcp_tool' } }
+  ]
+  for (const args of cases) {
+    const input = { ...f.input, ...args }
+    assert.deepEqual(handle(f.root, input), {})
+    const start = performance.now()
+    for (let n = 0; n < 1000; n++) handle(f.root, input)
+    assert.ok((performance.now() - start) / 1000 < 1, args.toolCall.name)
+  }
+  assert.deepEqual(fs.readdirSync(f.root), [])
+})
