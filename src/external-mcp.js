@@ -2,9 +2,9 @@
 const fs = require('node:fs')
 const { dirname, join } = require('node:path')
 const { isUtf8 } = require('node:buffer')
-const { load, digest } = require('./storage')
+const { snapshot, digest } = require('./storage')
 const { archive, makeTarget, RECORD } = require('./shadow')
-const { economics, tokens } = require('./penro-policy')
+const { mayOffload, tokens } = require('./penro-policy')
 const { preview } = require('./shell-runner')
 
 const own = name => typeof name === 'string' && /(?:^|[./:_-])live[_-]compact(?:[./:_-]|$)/i.test(name)
@@ -95,11 +95,12 @@ function completed(input) {
 function offloadExternal(root, id, input) {
   if (input.error || input.isError || input.toolCall?.isError || !external(input.toolCall)) return {}
   try {
+    const s = snapshot(root, id)
+    if (s.disabled || s.frozen) return {}
     const text = completed(input)
     if (!text || !text.isWellFormed() || text.includes('\0') || Buffer.byteLength(text) > RECORD) return {}
-    const s = load(root, id)
     if (!s.latestModel || s.latestModel === 'unknown') s.latestModel = input.modelName
-    if (s.frozen || tokens(text) <= economics(s).thresholdTokens) return {}
+    if (!mayOffload(s, { tokens: tokens(text) })) return {}
     const target = makeTarget()
     const data = Buffer.from(text)
     const { cardText, details } = preview(input.toolCall.name, data, target)

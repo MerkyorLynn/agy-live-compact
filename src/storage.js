@@ -206,12 +206,21 @@ function replayReads(s, file) {
   Object.assign(s, economics(s))
 }
 
-function load(root, id, writing = false) {
-  flushReads()
-  const file = join(directory(join(root, 'sessions')), session(id) + '.json')
+// Hook guards need only committed settings. Do not create a session or
+// replay the read journal just to learn whether hooks are enabled.
+function snapshot(root, id) {
+  const dir = join(root, 'sessions')
+  if (!fs.existsSync(dir)) return empty(session(id))
+  const file = join(directory(dir), session(id) + '.json')
   const state = fs.existsSync(file) ? json(file) : empty(id)
   if (state.conversationId !== id) throw Error('Session mismatch')
-  const journal = join(dirname(file), id + '.reads')
+  return state
+}
+
+function load(root, id, writing = false) {
+  flushReads()
+  const state = snapshot(root, id)
+  const journal = join(root, 'sessions', id + '.reads')
   const batch = journal + '.batch'
   if (writing && !fs.existsSync(batch) && fs.existsSync(journal)) fs.renameSync(journal, batch)
   replayReads(state, batch)
@@ -252,5 +261,5 @@ function logError(root, error) {
 
 module.exports = {
   CAP, digest, session, directory, regular, readFile, atomic, locked, json, save,
-  dataRoot, load, update, recordRead, flushReads, sessions, active, logError
+  dataRoot, snapshot, load, update, recordRead, flushReads, sessions, active, logError
 }

@@ -5,14 +5,15 @@ const { spawn } = require('node:child_process')
 const { isUtf8 } = require('node:buffer')
 const { constants } = require('node:os')
 const { archive, makeTarget, RECORD } = require('./shadow')
-const { CAP, dataRoot, update, logError, recordRead } = require('./storage')
-const { tokens } = require('./penro-policy')
+const { CAP, dataRoot, load, update, logError, recordRead } = require('./storage')
+const { MIN_INGRESS, mayOffload, tokens } = require('./penro-policy')
+const { isPureRead } = require('./penro-read-targets')
 const { stage, consume } = require('./receipts')
 
 const win = process.platform === 'win32'
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 const trivial = /^(?:pwd|true|false|sleep|mkdir|rmdir|touch|chmod|mv|cp|rm|ln)(?:\s|$)/
-function wrap(input, dataDir, thresholdTokens) {
+function wrap(input, dataDir) {
   const { id, name, args } = input.toolCall || {}
   const command = args?.CommandLine
   if (name !== 'run_command' || !id || args?.IsDaemon === true || typeof command !== 'string' ||
@@ -21,7 +22,7 @@ function wrap(input, dataDir, thresholdTokens) {
   const base = input.cwd || input.workspacePaths?.[0] || process.cwd()
   if (!base || !isAbsolute(base)) return {}
   const cwd = resolve(base, args.Cwd || args.WorkingDirectory || '.')
-  const config = { dataDir, conversationId: input.conversationId, call: id, cwd, thresholdTokens }
+  const config = { dataDir, conversationId: input.conversationId, call: id, cwd, modelName: input.modelName }
   // The outer shell must never evaluate substitutions in the original command.
   if (win) config.command = command
   const arg = Buffer.from(JSON.stringify(config)).toString('base64url')
@@ -91,7 +92,7 @@ function preview(command, data, target, exitCode) {
     '[shadow:' + target + '] ' + commandCue + (exitCode === undefined ? ' · MCP' : ' · exit code ' + exitCode),
     lines + ' lines · ' + data.length + ' bytes · ~' + total + ' tokens',
     body,
-    'live_compact_context ' + JSON.stringify({ action: 'read', target: target + '#L1-L30' }) +
+    'live_compact_context ' + JSON.stringify({ action: 'read', target }) +
       ' or ' + JSON.stringify({ action: 'find', query: 'error', target })
   ].join('\n').toWellFormed() + '\n'
   return { cardText, details: { commandCue, exitCode, lines, tokens: total, bodyTokens: tokens(body),
@@ -106,7 +107,7 @@ function launch(command, cwd) {
 }
 
 async function run(config) {
-  const { dataDir, conversationId: id, call, command, cwd, thresholdTokens } = config
+  const { dataDir, conversationId: id, call, command, cwd } = config
   const child = launch(command, cwd)
   const forwards = new Map()
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -153,11 +154,16 @@ async function run(config) {
   try {
     root = dataRoot(dataDir)
     if (process.exitCode) recordRead(root, id, call, false)
-    if (!signal && size <= RECORD && Math.ceil(size / 4) > thresholdTokens) {
-      const data = Buffer.concat(chunks.map(([, b]) => b))
-      if (isUtf8(data) && !data.includes(0)) {
+    if (!signal && size <= RECORD && Math.ceil(size / 4) > MIN_INGRESS) {
+      const s = load(root, id)
+      if (s.latestModel === 'unknown') s.latestModel = config.modelName
+      const pureRead = code === 0 && size <= 12000 && isPureRead(command)
+      const data = mayOffload(s, { tokens: Math.ceil(size / 4), pureRead, exitCode: code })
+        ? Buffer.concat(chunks.map(([, b]) => b)) : null
+      if (data && isUtf8(data) && !data.includes(0)) {
         const target = makeTarget()
         const { cardText, details } = preview(command, data, target, code)
+        if (pureRead) details.pureRead = true
         if (details.savedTokens >= 250) {
           let staged = false
           try {

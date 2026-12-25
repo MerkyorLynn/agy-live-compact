@@ -1,7 +1,7 @@
 'use strict'
 const fs = require('node:fs')
 const { join } = require('node:path')
-const { digest, dataRoot, update, recordRead, load, session, active, save, logError } = require('./storage')
+const { digest, dataRoot, update, recordRead, snapshot, session, active, save, logError } = require('./storage')
 const { consume, cleanup } = require('./receipts')
 const { telemetry } = require('./telemetry')
 const { economics, observeInvocation } = require('./penro-policy')
@@ -38,9 +38,9 @@ function invocation(root, input) {
     if (advanced) {
       s.compactions++
       delete s.warnedAt
-      if (s.anchors.length || s.recent.length) return recover(s)
+      if (!s.disabled && (s.anchors.length || s.recent.length)) return recover(s)
     }
-    if (s.frozen || !first || s.modelStep <= s.lastCheckpointStep) return {}
+    if (s.disabled || s.frozen || !first || s.modelStep <= s.lastCheckpointStep) return {}
     const { checkpointWarnTokens } = economics(s)
     const indicator = String(s.promptTokens).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' tokens · ' +
       (100 * s.cacheHitRate).toFixed(1) + '% KV cache hit'
@@ -62,16 +62,17 @@ function invocation(root, input) {
 function beginReads(root, id, input) {
   const call = input.toolCall
   const targets = fileTargets(call.name, call.args, input.cwd || input.workspacePaths?.[0] || process.cwd())
-    .map(path => path.startsWith('catalog/') ? 'catalog/' + digest(path) :
-      /^(?:ingress:|history\.txt$)/.test(path) ? path : digest(path))
+    .filter(path => path !== 'catalog' && !path.startsWith('catalog/'))
+    .map(path => /^(?:ingress:|history\.txt$)/.test(path) ? path : digest(path))
   if (!targets.length) return
   recordRead(root, id, call.id ?? input.stepIdx ?? call.name, targets)
 }
 
 function finishReads(root, id, input) {
   const key = input.toolCall.id ?? input.stepIdx ?? input.toolCall.name
-  const failed = input.error || input.isError || input.toolCall.isError ||
-    input.exitCode || input.toolResult?.isError || input.toolResult?.exitCode
+  const failed = [input, input.toolCall, input.toolResult].some(v => v && (
+    v.error || v.isError || v.is_error || v.success === false || v.exitCode ||
+    /^(?:failed|error|cancelled|canceled|timeout)$/i.test(v.status)))
   recordRead(root, id, key, !failed)
 }
 
@@ -86,16 +87,20 @@ function handle(root, input) {
       break
     case 'PreToolUse': {
       if (input.error || input.isError || input.toolCall?.isError || (name !== 'run_command' && !isDirectRead(name))) return {}
+      const s = snapshot(root, id)
+      if (s.disabled) return {}
       beginReads(root, id, input)
       if (name !== 'run_command') return {}
-      const s = load(root, id)
       if (s.frozen) return {}
       if (active(root) !== id) activate()
-      if (s.latestModel === 'unknown') s.latestModel = input.modelName
-      return wrap(input, root, economics(s).thresholdTokens)
+      return wrap(input, root)
     }
     case 'PostToolUse':
       if (name !== 'run_command' && !isDirectRead(name)) return offloadExternal(root, id, input)
+      if (snapshot(root, id).disabled) {
+        if (name === 'run_command' && input.toolCall.id) consume(root, id, input.toolCall.id)
+        return {}
+      }
       finishReads(root, id, input)
       if (name === 'run_command' && input.toolCall.id) return consume(root, id, input.toolCall.id)
       break

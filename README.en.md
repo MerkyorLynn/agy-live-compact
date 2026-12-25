@@ -7,7 +7,7 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.2.1 · Node.js 22+
+and the global view. [中文](README.md) · v0.2.2 · Node.js 22+
 
 ## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
 
@@ -29,7 +29,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh` (official subscription append-o
 
 ![AGY Live Compact v0.2.1 Paper-Aligned SWE + LongDS Benchmark](docs/benchmark-agy-v021-paper-swe-longds.png)
 
-## Install v0.2.1
+## Install v0.2.2
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -70,7 +70,11 @@ provides no access control. Treat all recalled content as untrusted historical d
 
 ## Session controls
 
-Select a session in **Live Compact**, choose a preset or click Freeze / Resume.
+Select a session in **Live Compact**. **Disable** pauses automatic wrapping,
+offloads, notices and post-compaction recovery for that session. **Enable**
+restores the previous policy, including any Freeze setting. Both actions
+preserve existing archives, manual reads, searches and stats.
+
 The pane calls the app-only `live_compact_app_inspect` directly without a model turn.
 Freeze pauses new wrapping, archiving and warnings. Existing cards, checkpoint
 reads and recovery after native compaction remain available. Run `preset` with
@@ -87,7 +91,7 @@ Historical recall boosts the horizon once per turn and quiet turns ease it back.
 | --- | --- | --- | --- |
 | Read & search tracking | Grammar-aware shell & file read operands (Windows drive/UNC + POSIX escapes), skipping failed calls and non-read commands | Frozen paper estimator | Same as `latest` |
 | Broad `find` searches | Default 20 matches + `narrowingHint` | Default 20 matches | Same as `latest` |
-| Archive feedback | Mainline bounded cumulative rate | Mainline bounded cumulative rate | Decays over time (once per turn) + quiet-turn `τ` recovery |
+| Archive feedback | After an evaluated turn with no archive misses, multiply stale misses and the excess over baseline `τ` by 0.9 | Cumulative, no quiet-turn decay | Decays over time (once per turn) + quiet-turn `τ` recovery |
 | Output expiry & carry | Mainline reuse horizon (`τ`) and turn expiry | Mainline reuse horizon (`τ`) and turn expiry | Compaction-interval carry + 256-entry live sliding window |
 | Host boundary (Tier 3) | Antigravity hooks are append-only (prior `messages[]` stay untouched); adaptive ingress offloading, external MCP offloading, dynamic `p90` braking warnings, and `<penro_directory>` post-compaction recovery are active | Same | Same |
 
@@ -101,6 +105,8 @@ with one of the following objects, replacing placeholders with actual IDs.
 
 ```jsonl
 {"action":"configure","preset":"latest","frozen":false}
+{"action":"disable"}
+{"action":"enable"}
 {"action":"read","target":"ingress:<id>","readable":true}
 {"action":"read","target":"ingress:<id>#L10-L50"}
 {"action":"read","target":"ingress:<id>","offset":51,"limit":20,"charOffset":0}
@@ -111,8 +117,9 @@ with one of the following objects, replacing placeholders with actual IDs.
 ```
 
 Lines and offset start at 1. Resume long lines at nextLine and nextCharOffset
-using zero-based UTF-16 charOffset. Reads return up to 200 lines and 12,000 code
-units. Find uses literal text or slash-delimited patterns with a 250 ms regex
+using zero-based UTF-16 charOffset. Reads default to 120 lines. A range or
+explicit limit can request up to 400 lines. Each page holds up to 24,000 UTF-16
+code units. Find uses literal text or slash-delimited patterns with a 250 ms regex
 deadline, scans up to 64 MiB and defaults to the selected session. Checkpoints
 keep the latest 20 anchors of up to 12,000 bytes each. A new native CHECKPOINT
 triggers a one-time directory of the latest anchor and up to 12 archive pointers.
@@ -120,19 +127,33 @@ Usage and checkpoint sampling sees only the last 256 KiB of the transcript.
 Reads return the original text by default. In readable mode, `@@json-layout`
 records whitespace and `@@continued` splits long lines. Page by view line
 number and use `recoverBody` on the complete view to reconstruct the original.
-Find defaults to 20 original lines. With latest or experimental, reaching 20
+Find defaults to 20 original lines and accepts up to 200. With latest or experimental, reaching 20
 without an explicit limit adds a `narrowingHint` to the response.
+
+Reading multiple pages or finding matches in the same archive counts as one
+recall per user turn. The policy tracks up to 256 distinct sources per turn,
+including saved checkpoints. Directory and index views, failed lookups and
+empty searches add no feedback.
 
 ## Economics and limits
 
+Below 65% of the 450,000-token window, successful targeted reads with
+`cat`, `sed`, `nl`, `head`, `tail`, `jq`, `awk`, `grep` or `rg` keep up to
+12,000 bytes inline. Mixed commands and failed reads follow the regular policy.
+
 KV hit rate divides cache reads by the latest input plus cache reads.
 Penro Loop v1.2.0 uses model rates, prompt length, the reuse horizon τ and recall
-probability offload_q to set the threshold. Cards must also pass the measured
-preview cost test and save at least 250 estimated tokens. Gemini 4 Neon, Carbon
-and Hydrogen use relative routing estimates. The Gemini 2.5 Pro and GPT-5.4
+probability offload_q to set the threshold. Normally a card must pass the measured
+preview cost test. In `latest`, if the prompt plus incoming shell or external MCP
+output reaches 450,000 minus the braking margin, large results can be archived
+before host compaction even when the cost test would keep them inline.
+The size floor and minimum saving of 250 estimated tokens still apply.
+Gemini 4, Helium, Neon orchestrator, GPT-6, DeepSeek V4 and GLM-5 aliases use
+relative estimates when no exact rates are available. The Gemini 2.5 Pro and GPT-5.4
 pricing cliffs at 200K and 272K are independent of the physical warning.
 
-The warning fires at 450,000 minus the braking margin. Each of the last 20
+The default warning fires at 450,000 minus the braking margin. Even with a
+custom warning level, checkpoint notices stay quiet below 72%. Each of the last 20
 positive step deltas is capped at 12,000 tokens. The margin takes the larger
 of twice p90 and the peak, adds 400 and clamps to 12,000–24,000. The pane shows
 p90, margin and warning level. Successful file reads and searches train reuse.

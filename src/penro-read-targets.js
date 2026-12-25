@@ -104,7 +104,7 @@ function heredoc(command, start, delimiter, stripTabs) {
 }
 
 // Tokenize literal commands only. Quoted operators stay in their word. Never evaluate shell input.
-function shellInputs(command) {
+function shellInputs(command, inspect) {
   const files = [];
   let args = [];
   let redirected;
@@ -113,6 +113,7 @@ function shellInputs(command) {
   let quotedWord = false;
   let quote = '';
   let redirect = '';
+  let writes = false;
   let i = 0;
   const finishWord = () => {
     if (word !== undefined && (redirect === '<<' || redirect === '<<-')) {
@@ -140,6 +141,7 @@ function shellInputs(command) {
     if (redirected) args.push('--', redirected);
     if (!skip) {
       const resolved = commandArgs(args);
+      inspect?.(resolved, operator, writes);
       files.push(...inputs(resolved));
       success = resolved[0] === 'false' ? false : ['true', ':', 'echo'].includes(resolved[0]) ? true : undefined;
     }
@@ -147,6 +149,7 @@ function shellInputs(command) {
     args = [];
     redirected = undefined;
     redirect = '';
+    writes = false;
   };
   for (; i <= command.length; i++) {
     const c = command[i] ?? '\n';
@@ -184,9 +187,11 @@ function shellInputs(command) {
       finishCommand('\n');
     } else if (c === '&' && command[i + 1] === '>') {
       finishWord();
+      writes = true;
       redirect = '>';
       i += command[i + 2] === '>' ? 2 : 1;
     } else if (c === '>' || c === '<') {
+      if (c === '>') writes = true;
       // An adjacent descriptor belongs to the redirection, not the command's operands.
       if (!quotedWord && word && /^\d+$/.test(word)) word = undefined;
       finishWord();
@@ -205,6 +210,30 @@ function shellInputs(command) {
     else word = (word ?? '') + c;
   }
   return files;
+}
+
+const pureReaders = new Set(['cat', 'sed', 'nl', 'head', 'tail', 'jq', 'awk', 'grep', 'rg']);
+
+// Recognize literal readers and pipelines of readers only. A successful final
+// stage alone says nothing about earlier commands or programs with side effects.
+function isPureRead(command) {
+  if (typeof command !== 'string' || /[\n\r\x60]|\$\(|<<|<\(/.test(command)) return false;
+  let pure = true;
+  let search = false;
+  const files = shellInputs(command.trim(), ([name, ...args], operator, writes) => {
+    const tool = basename(toPosix(name || '')).replace(/\.exe$/i, '');
+    if (writes || !pureReaders.has(tool) || !['|', '\n'].includes(operator)) pure = false;
+    if (tool === 'sed' && args.some(a =>
+      /^-[^-]*[if]|^--(?:in-place|file)|(?:^|[;{}\s\d/])[weW](?:\s|$)|\d[wW]/.test(a))) pure = false;
+    if (tool === 'awk' && args.some(a =>
+      /^-[^-]*f|^--file|\bsystem\s*\(|\||\bprintf?\b[^;}]*>/.test(a))) pure = false;
+    if (tool === 'rg') {
+      if (args.some(a => /^--(?:pre|files|type-list)(?:=|$)/.test(a))) pure = false;
+      // A pattern alone targets a search in the current working directory.
+      search ||= args.some(a => !a.startsWith('-') || /^-e./.test(a));
+    }
+  });
+  return pure && (search || files.some(path => path && path !== '-'));
 }
 
 const directReads = new Set(['grep_search', 'read', 'read_file', 'read_lines', 'view', 'view_file', 'grep', 'rg', 'search']);
@@ -304,4 +333,4 @@ function fileTargets(tool, args, cwd) {
   return [...targets]
 }
 
-module.exports = { failedCalls, isDirectRead, readTargets, fileTargets }
+module.exports = { failedCalls, isDirectRead, isPureRead, readTargets, fileTargets }

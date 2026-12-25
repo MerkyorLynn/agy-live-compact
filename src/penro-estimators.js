@@ -83,6 +83,7 @@ class SessionEstimators {
   paper;
   experimental;
   missedThisTurn = false;
+  evaluatedThisTurn = false;
   mixedRatio = POLICY_PRIORS.INIT_FOLD_RATIO;
   carrySteps = 10;
   intervalSteps = 0;
@@ -147,22 +148,30 @@ class SessionEstimators {
   }
 
   onUserTurn() {
-    this.stageCalls = 0;
+    // Close the previous turn before clearing its observations. Empty turns
+    // and repeated samples are not evidence that the archive was sufficient.
+    const quiet = !this.missedThisTurn && this.evaluatedThisTurn;
     if (this.experimental) {
       if (!this.missedThisTurn)
         this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
       this.decayFeedback();
+    } else if (!this.paper && quiet && this.archiveMisses > 0) {
+      this.archiveMisses *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
+      this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
     }
+    this.stageCalls = 0;
     this.missedThisTurn = false;
+    this.evaluatedThisTurn = false;
   }
 
-          decayFeedback() {
+  decayFeedback() {
     // Half-life of about seven turns or completed-work compactions.
     this.archiveMisses *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
     this.doneCompactions *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
   }
 
-  observeStep(latestTokens, readHardCap) {
+  observeStep(latestTokens, readHardCap, active = true) {
+    this.evaluatedThisTurn ||= active;
     this.intervalSteps++;
     this.stageCalls += 1;
     if (this.prevLatest !== undefined) {

@@ -6,6 +6,7 @@ const { resolvePriceRates, resolvePricingCliff, computeBashIngressThreshold,
 
 const ceiling = 450000
 const MAX_TRACKED = 256
+const MIN_INGRESS = 2 * P.DEFAULT_PREVIEW_TOKENS
 const tokens = value => Math.ceil(Buffer.byteLength(value) / 4)
 function setting(name, fallback) {
   const n = Number(process.env['AGY_LIVE_COMPACT_' + name])
@@ -58,17 +59,33 @@ function economics(s = {}) {
   const brakingMargin = est.getBrakingMargin(ceiling, P.DEFAULT_READ_HARD_CAP)
   const threshold = computeBashIngressThreshold(priceRates, 1, s.promptTokens || 0, carrySteps,
     P.DEFAULT_PREVIEW_TOKENS, q)
-  return { preset: s.preset, frozen: s.frozen, tau: est.getTau(), q, offload_q: q,
+  return { preset: s.preset, frozen: s.frozen, disabled: !!s.disabled, tau: est.getTau(), q, offload_q: q,
     offloadAlpha: est.offloadAlpha, offloadBeta: est.offloadBeta, carrySteps,
     p90: est.getStepStats().gP90, brakingMargin, priceRates, pricingCliffTokens,
     thresholdTokens: Math.max(setting('MIN_TOKENS', 0), threshold), ceiling,
-    checkpointWarnTokens: setting('WARN_TOKENS', ceiling - brakingMargin) }
+    checkpointWarnTokens: Math.max(Math.ceil(0.72 * ceiling), setting('WARN_TOKENS', ceiling - brakingMargin)) }
 }
 
-function worthOffloading(s, { tokens: total, savedTokens, bodyTokens }) {
-  if (s.frozen || savedTokens < 250) return false
+// The physical limit is independent of the optional checkpoint notice setting.
+function underPressure(s, policy, incoming) {
+  return policy.preset === 'latest' &&
+    (s.promptTokens || 0) + incoming >= policy.ceiling - policy.brakingMargin
+}
+
+// Cheap prefilter for both transports. The vault rechecks current pressure and
+// measured savings under the writer lock, including for already wrapped calls.
+function mayOffload(s, { tokens: total, pureRead, exitCode }, policy = economics(s)) {
+  if (s.frozen || s.disabled) return false
+  if (pureRead && exitCode === 0 && total <= 12000 / 4 && (s.promptTokens || 0) < 0.65 * policy.ceiling) return false
+  return total > (underPressure(s, policy, total)
+    ? Math.max(MIN_INGRESS, setting('MIN_TOKENS', 0)) : policy.thresholdTokens)
+}
+
+function worthOffloading(s, details) {
+  const { tokens: total, savedTokens, bodyTokens } = details
   const policy = economics(s)
-  return total > policy.thresholdTokens && shouldOffloadMeasuredIngress(policy.priceRates,
+  if (savedTokens < 250 || !mayOffload(s, details, policy)) return false
+  return underPressure(s, policy, total) || shouldOffloadMeasuredIngress(policy.priceRates,
     1, s.promptTokens || 0, policy.carrySteps, total, total - savedTokens,
     policy.q, P.DEFAULT_READ_HARD_CAP, bodyTokens)
 }
@@ -84,6 +101,7 @@ function observeInvocation(s, sample, first, advanced) {
   const est = bank(s)
   if (first) {
     s.fileReads = []
+    s.recentReads = []
     est.onUserTurn()
   }
   if (advanced) {
@@ -93,7 +111,7 @@ function observeInvocation(s, sample, first, advanced) {
     est.prevLatest = undefined
   }
   if (sample.promptTokens !== undefined && (sample.modelStep === undefined || sample.modelStep !== s.modelStep)) {
-    est.observeStep(sample.promptTokens, P.DEFAULT_READ_HARD_CAP)
+    est.observeStep(sample.promptTokens, P.DEFAULT_READ_HARD_CAP, !s.disabled && !s.frozen)
   }
   const horizon = Math.round(est.getTau())
   s.pendingOffloads = (s.pendingOffloads || []).filter(trial => {
@@ -103,19 +121,27 @@ function observeInvocation(s, sample, first, advanced) {
   })
 }
 
-function observeRecall(s, row) {
+// Persist the current turn's canonical IDs across hook and MCP processes.
+// Stop admitting sources at the cap so old pages cannot earn credit again.
+function observeArchiveMiss(s, target) {
+  const seen = s.recentReads ??= []
+  if (seen.length >= MAX_TRACKED || seen.includes(target)) return false
+  seen.push(target)
   const est = bank(s)
-  s.recallHits++
+  est.observeReuse(est.getTau(), true)
+  return true
+}
+
+function observeRecall(s, row) {
+  if (!observeArchiveMiss(s, row.target)) return
+  const est = bank(s)
+  s.recallHits = (s.recallHits || 0) + 1
   const i = s.pendingOffloads?.findIndex(r => r.target === row.target) ?? -1
   if (i >= 0) {
     const [trial] = s.pendingOffloads.splice(i, 1)
     if (trial.registeredAt === undefined) est.observeOffload(true)
     else est.creditReread(trial.registeredAt)
     s.reused = (s.reused || 0) + 1
-  }
-  if (!s.recentReads.includes(row.target)) {
-    s.recentReads = [row.target, ...s.recentReads].slice(0, MAX_TRACKED)
-    est.observeReuse(Math.max(1, s.calls - row.calls))
   }
 }
 
@@ -124,12 +150,12 @@ function observeFiles(s, targets, step) {
   const files = new Map(s.fileReads)
   for (const target of targets) {
     if (target.startsWith('ingress:')) {
-      const row = s.recent.find(r => r.target === target) ||
+      const row = s.recent?.find(r => r.target === target) ||
         s.pendingOffloads?.find(r => r.target === target)
-      if (row) observeRecall(s, { target, calls: row.calls ?? row.createdStep })
-    } else if (target === 'history.txt' || target.startsWith('catalog/')) {
-      est.observeReuse(est.getTau(), true)
-    } else {
+      if (row) observeRecall(s, row)
+    } else if (target === 'history.txt') {
+      observeArchiveMiss(s, target)
+    } else if (target !== 'catalog' && !target.startsWith('catalog/')) {
       const last = files.get(target)
       if (last !== undefined && step > last) est.observeReuse(step - last)
       files.delete(target)
@@ -140,5 +166,6 @@ function observeFiles(s, targets, step) {
 }
 
 module.exports = { SessionEstimators, POLICY_PRIORS: P, resolvePreset, economics, bank, configure,
-  registerOffload, observeInvocation, observeRecall, observeFiles, worthOffloading, tokens, ceiling,
+  registerOffload, observeInvocation, observeRecall, observeArchiveMiss, observeFiles,
+  MIN_INGRESS, mayOffload, worthOffloading, tokens, ceiling,
   resolvePriceRates, resolvePricingCliff, computeBashIngressThreshold, shouldOffloadMeasuredIngress }

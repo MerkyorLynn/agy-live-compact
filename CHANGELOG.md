@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2] - 2026-12-26
+
+- Count each recalled source once per user turn, up to 256 sources. Directory and index views, failed lookups and empty searches leave feedback unchanged. In `latest`, quiet working turns decay stale miss feedback by 0.9.
+- Keep successful targeted shell reads up to 12,000 bytes inline below 65% utilization. In `latest`, account for incoming shell and external MCP output before the host reaches its compaction margin. Suppress checkpoint warnings below 72%.
+- Increase archive reads to 120 lines by default, up to 400 lines and 24,000 UTF-16 units per page. Describe targets, ranges and continuation fields in the MCP schema.
+- Extend relative cost estimates for Gemini 4, Helium, Neon orchestrator, GPT-6, DeepSeek V4 and GLM-5 aliases.
+- Add per-session Disable and Enable in MCP and the dashboard, preserving recall, stats and the previous Freeze setting (thanks @baother). Support verified upgrades from v0.2.1.
+
 ## [0.2.1] - 2026-12-24
 
 - Added cryptographic bundle verification for prior published `agy-live-compact` releases (`0.1.0`, `0.2.0`) so `npx agy-live-compact install` and `uninstall` upgrade or remove existing unmodified installations atomically in one command while continuing to reject tampered plugin files.

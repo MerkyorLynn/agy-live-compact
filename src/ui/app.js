@@ -1,6 +1,7 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps'
+import { version } from '../../plugin.json'
 
-const app = new App({ name: 'Live Compact', version: '0.2.0' }, {})
+const app = new App({ name: 'Live Compact', version }, {})
 const $ = id => document.getElementById(id)
 const put = (id, value) => { $(id).textContent = value }
 const number = value => (value || 0).toLocaleString('en-US')
@@ -62,25 +63,30 @@ function switchTab(name) {
 }
 
 function renderPolicy(s) {
-  const disabled = !selected || !app.getHostCapabilities()?.serverTools
-  $('preset').disabled = $('freeze').disabled = disabled
+  const unavailable = !selected || !app.getHostCapabilities()?.serverTools
+  $('toggle').disabled = unavailable
+  $('toggle').setAttribute('aria-pressed', String(!!s.disabled))
+  put('toggle', s.disabled ? 'Enable' : 'Disable')
+  $('preset').disabled = $('freeze').disabled = unavailable || !!s.disabled
   $('preset').value = s.preset || 'latest'
   $('freeze').setAttribute('aria-pressed', String(!!s.frozen))
   put('freeze', s.frozen ? 'Resume' : 'Freeze')
-  $('status').classList.toggle('frozen', !!s.frozen)
-  put('status', !selected ? 'Waiting for session' : s.frozen ? 'Frozen · Recall available' : 'Active')
+  $('status').classList.toggle('frozen', !!s.frozen || !!s.disabled)
+  put('status', !selected ? 'Waiting for session' : s.disabled ? 'Disabled · Recall available' :
+    s.frozen ? 'Frozen · Recall available' : 'Active')
   put('tau', (s.tau ?? 10).toFixed(2) + ' steps')
   put('offload_q', percent(s.offload_q ?? s.q ?? 0.1))
   put('p90', number(s.p90))
   put('margin', number(s.brakingMargin))
-  put('watermark', s.frozen ? 'Archiving and warnings paused' :
+  put('watermark', s.disabled ? 'Automatic offloads, notices and recovery paused' :
+    s.frozen ? 'Archiving and warnings paused' :
     'Checkpoint warning at ' + number(s.checkpointWarnTokens) + ' tokens')
   put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens')
 }
 
 async function configure(settings) {
   const id = selected
-  $('preset').disabled = $('freeze').disabled = true
+  $('toggle').disabled = $('preset').disabled = $('freeze').disabled = true
   try {
     const result = await app.callServerTool({ name: 'live_compact_app_inspect',
       arguments: { action: 'configure', conversationId: id, ...settings } })
@@ -99,6 +105,7 @@ async function configure(settings) {
 
 $('preset').onchange = () => configure({ preset: $('preset').value })
 $('freeze').onclick = () => configure({ frozen: !payload.activeSession.frozen })
+$('toggle').onclick = () => configure({ action: payload.activeSession.disabled ? 'enable' : 'disable' })
 
 function render(data) {
   if (!data?.activeSession) return message('No telemetry returned. Try Refresh.', true)

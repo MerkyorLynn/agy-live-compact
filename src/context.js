@@ -3,7 +3,7 @@ const { randomBytes } = require('node:crypto')
 const { Script } = require('node:vm')
 const { session, update, sessions, load } = require('./storage')
 const { exact, get, locate, list, hit } = require('./shadow')
-const { economics, bank, configure } = require('./penro-policy')
+const { economics, observeArchiveMiss, configure } = require('./penro-policy')
 const { readable } = require('./structure-view')
 
 const SCAN = 64 * 1024 ** 2
@@ -37,10 +37,7 @@ function checkpoint(root, id, args) {
     const item = !args.target || args.target === 'checkpoint' ? anchors[0] :
       anchors.find(c => c.target === args.target)
     if (!item) throw Error('No saved checkpoint')
-    update(root, id, state => {
-      const est = bank(state)
-      est.observeReuse(est.getTau(), true)
-    })
+    update(root, id, state => observeArchiveMiss(state, item.target))
     return item
   }
   if (typeof args.summary !== 'string' || !args.summary.trim()) throw Error('Provide a summary')
@@ -67,7 +64,7 @@ function read(root, id, args) {
   const first = positive(match[2] ? Number(match[2]) : args.offset, 1)
   const last = match[2] ? positive(Number(match[3] || match[2])) : Infinity
   if (last < first) throw Error('Reversed range')
-  const limit = Math.min(positive(args.limit, match[2] ? 200 : 50), 200)
+  const limit = Math.min(positive(args.limit, match[2] ? 400 : 120), 400)
   let column = positive(args.charOffset, 0, 0)
   const owner = locate(root, id, target)
   const { data, meta } = get(root, owner, target, false)
@@ -75,7 +72,7 @@ function read(root, id, args) {
   const text = args.readable ? readable(raw) : raw
   const out = { target, lines: [], trailingNewline: text.endsWith('\n') }
   if (args.readable) out.readable = true
-  let room = 12000
+  let room = 24000
   for (let p = 0, line = 1; p < text.length && line <= last; line++) {
     let end = text.indexOf('\n', p)
     if (end < 0) end = text.length
@@ -85,7 +82,15 @@ function read(root, id, args) {
         break
       }
       if (column > end - p) throw Error('Column exceeds line length')
-      const slice = text.slice(p + column, Math.min(end, p + column + room))
+      const start = p + column
+      let stop = Math.min(end, start + room)
+      // Keep a surrogate pair together, even with one unit left on this page.
+      if (stop < end && /[\uDC00-\uDFFF]/.test(text[stop])) stop--
+      if (stop === start && stop < end) {
+        out.nextLine = line
+        break
+      }
+      const slice = text.slice(start, stop)
       out.lines.push({ line, text: slice })
       room -= slice.length
       if (p + column + slice.length < end) {
@@ -97,7 +102,7 @@ function read(root, id, args) {
     }
     p = end + 1
   }
-  if (out.lines.length) hit(root, owner, meta)
+  if (out.lines.length) hit(root, owner, meta, id)
   return out
 }
 
@@ -122,6 +127,7 @@ const search = new Script(`{
 
 function find(root, id, args) {
   const { target, query } = args
+  const reader = id
   if (typeof query !== 'string' || !query.length || query.length > 512) throw Error('Invalid query')
   const regex = /^\/(.*)\/([a-z]*)$/.exec(query)
   if (regex) {
@@ -137,6 +143,7 @@ function find(root, id, args) {
   let skip = positive(args.offset, 1) - 1
   let scannedBytes = 0, truncated = false
   const hits = []
+  const matched = []
   const deadline = performance.now() + (regex ? 250 : 4000)
   for (const row of rows) {
     if (scannedBytes + (row.bytes || 0) > SCAN) { truncated = true; break }
@@ -151,13 +158,15 @@ function find(root, id, args) {
     catch { throw Error('Search timed out or failed') }
     skip = result.skip
     if (result.hits.length) {
-      hit(root, id, meta)
+      matched.push(meta)
       hits.push(...result.hits)
     }
     if (hits.length >= limit) { truncated = true; break }
   }
+  // A later timeout or corrupt record must not train the policy on a failed search.
+  hit(root, id, matched, reader)
   const result = { hits, scannedBytes, truncated }
-  if (args.limit === undefined && hits.length === 20 && economics(load(root, id)).preset !== 'paper-v1') {
+  if (args.limit === undefined && hits.length === 20 && economics(load(root, reader ?? id)).preset !== 'paper-v1') {
     result.narrowingHint = '20 matches returned. Narrow the query or target, or continue with offset ' +
       ((args.offset ?? 1) + hits.length) + '.'
   }
@@ -167,6 +176,14 @@ function find(root, id, args) {
 function context(root, id, args) {
   if (id) session(id)
   switch (args.action) {
+    case 'disable':
+    case 'enable':
+      update(root, session(id), s => {
+        const disabled = args.action === 'disable'
+        if (!!s.disabled !== disabled) s.turnBaseline = s.archivedOutputs
+        s.disabled = disabled
+      })
+      return stats(root, id)
     case 'configure':
       update(root, session(id), s => configure(s, args))
       return stats(root, id)

@@ -79,7 +79,11 @@ progress.high { accent-color: var(--error) }
 #freeze[aria-pressed=true] { color: var(--surface); background: var(--teal) }
 #status.frozen { color: var(--accent); background: var(--tint) }
 @media (max-width: 420px) { .policy dl { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
-@media (max-width: 280px) { .policy .controls { flex-wrap: wrap } .policy select { flex-basis: 60% } }
+@media (max-width: 420px) {
+  .policy .controls { flex-wrap: wrap }
+  .policy select { flex-basis: 60% }
+  .policy button { flex: 1 }
+}
 .tabs { margin: 20px 0 14px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
 .tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted) }
 .tabs [aria-pressed=true] { color: var(--ink); border-color: var(--teal) }
@@ -156,6 +160,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow
         <option value="experimental">experimental</option>
       </select>
       <button id="freeze" aria-pressed="false" disabled>Freeze</button>
+      <button id="toggle" aria-pressed="false" title="Disable or enable automatic hooks for this session" disabled>Disable</button>
     </div>
     <dl>
       <div><dt>τ · Reuse</dt><dd id="tau">—</dd></div>
@@ -1475,10 +1480,10 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow
   }
   var duration = /^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$/;
   var guid = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
-  var uuid = (version2) => {
-    if (!version2)
+  var uuid = (version3) => {
+    if (!version3)
       return /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
-    return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version2}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
+    return new RegExp(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-${version3}[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$`);
   };
   var email = /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
   var _emoji = `^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$`;
@@ -7694,8 +7699,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
   };
   var FIRST_MODERN_PROTOCOL_VERSION = "2026-07-28";
   var SUPPORTED_MODERN_PROTOCOL_VERSIONS = [FIRST_MODERN_PROTOCOL_VERSION];
-  function isModernProtocolVersion(version2) {
-    return version2 >= FIRST_MODERN_PROTOCOL_VERSION;
+  function isModernProtocolVersion(version3) {
+    return version3 >= FIRST_MODERN_PROTOCOL_VERSION;
   }
   var MAX_ISSUES2 = 10;
   function limitIssues2(schema) {
@@ -10271,8 +10276,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     return wireResultSchemasMemo;
   }
   var MODERN_WIRE_REVISION = "2026-07-28";
-  function codecForVersion(version2) {
-    return version2 !== void 0 && isModernProtocolVersion(version2) ? rev2026Codec : rev2025Codec;
+  function codecForVersion(version3) {
+    return version3 !== void 0 && isModernProtocolVersion(version3) ? rev2026Codec : rev2025Codec;
   }
   function classifiedWireEra(classification) {
     if (classification.revision !== void 0) return codecForVersion(classification.revision).era;
@@ -10524,8 +10529,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     */
     _negotiatedProtocolVersion;
     static {
-      writeNegotiatedProtocolVersion = (instance, version2) => {
-        instance._negotiatedProtocolVersion = version2;
+      writeNegotiatedProtocolVersion = (instance, version3) => {
+        instance._negotiatedProtocolVersion = version3;
       };
       writeInstrumentation = (instance, instrumentation) => {
         instance._instrumentation = instrumentation;
@@ -12333,8 +12338,11 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
   };
 
+  // plugin.json
+  var version2 = "0.2.2";
+
   // src/ui/app.js
-  var app = new JQ({ name: "Live Compact", version: "0.2.0" }, {});
+  var app = new JQ({ name: "Live Compact", version: version2 }, {});
   var $ = (id) => document.getElementById(id);
   var put = (id, value) => {
     $(id).textContent = value;
@@ -12395,23 +12403,26 @@ container holding the app. Specify either width or maxWidth, and either height o
     renderRows((name === "outputs" ? payload?.archives : payload?.checkpoints) || []);
   }
   function renderPolicy(s2) {
-    const disabled = !selected || !app.getHostCapabilities()?.serverTools;
-    $("preset").disabled = $("freeze").disabled = disabled;
+    const unavailable = !selected || !app.getHostCapabilities()?.serverTools;
+    $("toggle").disabled = unavailable;
+    $("toggle").setAttribute("aria-pressed", String(!!s2.disabled));
+    put("toggle", s2.disabled ? "Enable" : "Disable");
+    $("preset").disabled = $("freeze").disabled = unavailable || !!s2.disabled;
     $("preset").value = s2.preset || "latest";
     $("freeze").setAttribute("aria-pressed", String(!!s2.frozen));
     put("freeze", s2.frozen ? "Resume" : "Freeze");
-    $("status").classList.toggle("frozen", !!s2.frozen);
-    put("status", !selected ? "Waiting for session" : s2.frozen ? "Frozen · Recall available" : "Active");
+    $("status").classList.toggle("frozen", !!s2.frozen || !!s2.disabled);
+    put("status", !selected ? "Waiting for session" : s2.disabled ? "Disabled · Recall available" : s2.frozen ? "Frozen · Recall available" : "Active");
     put("tau", (s2.tau ?? 10).toFixed(2) + " steps");
     put("offload_q", percent(s2.offload_q ?? s2.q ?? 0.1));
     put("p90", number3(s2.p90));
     put("margin", number3(s2.brakingMargin));
-    put("watermark", s2.frozen ? "Archiving and warnings paused" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
+    put("watermark", s2.disabled ? "Automatic offloads, notices and recovery paused" : s2.frozen ? "Archiving and warnings paused" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
     put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens");
   }
   async function configure(settings) {
     const id = selected;
-    $("preset").disabled = $("freeze").disabled = true;
+    $("toggle").disabled = $("preset").disabled = $("freeze").disabled = true;
     try {
       const result = await app.callServerTool({
         name: "live_compact_app_inspect",
@@ -12431,6 +12442,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   }
   $("preset").onchange = () => configure({ preset: $("preset").value });
   $("freeze").onclick = () => configure({ frozen: !payload.activeSession.frozen });
+  $("toggle").onclick = () => configure({ action: payload.activeSession.disabled ? "enable" : "disable" });
   function render(data) {
     if (!data?.activeSession) return message("No telemetry returned. Try Refresh.", true);
     payload = data;

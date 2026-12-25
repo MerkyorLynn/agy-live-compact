@@ -59,6 +59,7 @@ for (const conversation of [true, false]) {
     }
     const init = await request('ui/initialize')
     assert.equal(init.params.appInfo.name, 'Live Compact')
+    assert.equal(init.params.appInfo.version, '0.2.2')
     const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
     await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
       hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
@@ -100,6 +101,20 @@ for (const conversation of [true, false]) {
       assert.equal(el('freeze').textContent, frozen ? 'Resume' : 'Freeze')
       assert.equal(el('freeze').getAttribute('aria-pressed'), String(frozen))
       assert.equal(el('search').disabled, false)
+      assert.equal(requests.some(req => req.method === 'ui/update-model-context'), false)
+    }
+    for (const disabled of [true, false]) {
+      el('toggle').click()
+      assert.ok(el('toggle').disabled)
+      const config = await inspect(disabled ? 'disable' : 'enable', { ...overview.activeSession, disabled })
+      assert.equal(config.conversationId, 'alpha')
+      assert.equal(el('toggle').disabled, false)
+      assert.equal(el('toggle').textContent, disabled ? 'Enable' : 'Disable')
+      assert.equal(el('toggle').getAttribute('aria-pressed'), String(disabled))
+      assert.equal(el('freeze').disabled, disabled)
+      assert.equal(el('preset').disabled, disabled)
+      assert.equal(el('search').disabled, false)
+      assert.equal(el('status').textContent, disabled ? 'Disabled · Recall available' : 'Active')
       assert.equal(requests.some(req => req.method === 'ui/update-model-context'), false)
     }
     el('refresh').click()

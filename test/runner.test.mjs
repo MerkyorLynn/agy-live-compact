@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { fixture, run, tool, model, append, win, node } from './support.mjs'
 import { digest, json } from '../src/storage.js'
 import { get, archive, RECORD, makeTarget, list } from '../src/shadow.js'
+import { context } from '../src/context.js'
 
 function execute(f, command, input = '') {
   const toolCall = tool(command)
@@ -158,6 +159,84 @@ test('small outputs survive high context pressure unchanged', { skip: win }, t =
   fs.writeFileSync(join(f.input.cwd, 'small'), body)
   assert.equal(execute(f, 'cat small').stdout, body)
   assert.equal(f.state().archivedOutputs, 0)
+})
+
+test('pure shell reads retain exactly 12,000 UTF-8 bytes and larger reads get a full-page pointer', { skip: win }, t => {
+  const f = fixture(t)
+  const body = '汉'.repeat(4000)
+  const file = join(f.input.cwd, 'text file')
+  fs.writeFileSync(file, body)
+  for (const command of ['cat "text file"', 'head -c 12000 "text file"', 'cat "text file" | tail -c 12000']) {
+    const result = execute(f, command)
+    assert.equal(result.status, 0)
+    assert.equal(result.stdout, body)
+    assert.deepEqual(f.hook('PostToolUse', { toolCall: tool(command) }), {})
+  }
+  assert.equal(f.state().archivedOutputs, 0)
+  assert.equal(fs.existsSync(join(f.root, 'shadow')), false)
+  fs.appendFileSync(file, '\n')
+  const card = execute(f, 'cat "text file"').stdout
+  assert.match(card, /\[shadow:ingress:/)
+  assert.match(card, /"action":"read","target":"ingress:[a-f0-9]{32}"/)
+  const saved = get(f.root, f.input.conversationId, f.state().recent[0].target, false)
+  assert.equal(saved.data.toString(), body + '\n')
+})
+
+test('failed readers and mixed commands keep normal offload rules and exit status', { skip: win }, t => {
+  const f = fixture(t)
+  fs.writeFileSync(join(f.input.cwd, 'text'), 'x'.repeat(9000))
+  const failed = execute(f, 'cat text missing')
+  assert.notEqual(failed.status, 0)
+  assert.match(failed.stdout, /\[shadow:ingress:/)
+  assert.match(execute(f, 'cat text; true').stdout, /\[shadow:ingress:/)
+  assert.equal(f.state().archivedOutputs, 2)
+})
+
+test('shell inbound pressure preempts the price threshold only at the physical boundary', { skip: win }, t => {
+  const f = fixture(t)
+  const data = 'entry\n'.repeat(1333) + 'xx'
+  fs.writeFileSync(join(f.input.cwd, 'text'), data)
+  const step = (n, prompt) => {
+    append(f.input, model(n, prompt, 0))
+    f.hook('PreInvocation', { invocationNum: n })
+    assert.ok(f.state().thresholdTokens > 2000)
+    return execute(f, 'cat text').stdout
+  }
+  assert.equal(step(1, 435999), data)
+  f.env.AGY_LIVE_COMPACT_MIN_TOKENS = '5000'
+  assert.equal(step(2, 436000), data)
+  delete f.env.AGY_LIVE_COMPACT_MIN_TOKENS
+  assert.match(step(3, 436000), /\[shadow:ingress:/)
+  assert.equal(f.state().archivedOutputs, 1)
+  assert.equal(f.state().compactions, 0)
+})
+
+test('disable between shell wrap and completion prevents publishing a card or receipt', { skip: win }, t => {
+  const f = fixture(t)
+  const body = 'record\n'.repeat(3000)
+  fs.writeFileSync(join(f.input.cwd, 'large'), body)
+  const toolCall = tool('cat large')
+  const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
+  context(f.root, f.input.conversationId, { action: 'disable' })
+  assert.equal(run('/bin/sh', ['-c', wrapped], { env: f.env }).stdout, body)
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+  assert.equal(f.state().archivedOutputs, 0)
+  context(f.root, f.input.conversationId, { action: 'enable' })
+  assert.match(execute(f, 'cat large').stdout, /\[shadow:ingress:/)
+})
+
+test('shell re-evaluates context pressure at completion when the prompt grew after wrapping', { skip: win }, t => {
+  const f = fixture(t)
+  fs.writeFileSync(join(f.input.cwd, 'text'), 'x'.repeat(8000))
+  append(f.input, model(1, 435999, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const toolCall = tool('cat text')
+  const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
+  append(f.input, model(2, 436000, 0))
+  f.hook('PreInvocation', { invocationNum: 1 })
+  const result = run('/bin/sh', ['-c', wrapped], { env: f.env })
+  assert.match(result.stdout, /\[shadow:ingress:/)
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), { overwriteResult: result.stdout })
 })
 
 test('JSON and NDJSON cards preserve verbatim streams, malformed records stay textual', { skip: win }, t => {

@@ -76,6 +76,16 @@ const priorReleases = [
   }
 ]
 
+// v0.2.1 changed just the manifest and installer in the installed tree.
+// Accept the release tag and the subsequent benchmark README from main.
+for (const readme of ['6d15e09001bf30b7', 'd6980a6076f3b3b2']) {
+  priorReleases.push({
+    matcher: '*',
+    digests: { ...priorReleases[1].digests, 'plugin.json': 'a0c123e21715dfa8',
+      'src/manager.js': '5231a12322cea993', 'README.md': readme }
+  })
+}
+
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
   const { hooks, mcp } = layout(process.platform, data)

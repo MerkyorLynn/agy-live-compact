@@ -53,17 +53,24 @@ function resolvePriceRates(model, explicit, cost) {
   const key = normalizeModelId(model);
   if (Object.hasOwn(MODEL_CATALOG, key)) return [...MODEL_CATALOG[key].rates];
   // Relative routing priors for aliases without published reference cards.
+  if (key.startsWith('deepseek-v4') && key.includes('flash')) return [...MODEL_CATALOG['deepseek-v4-flash'].rates];
   for (const [prefix, rates] of families) if (key.startsWith(prefix)) return [...rates];
   return [10, 1, 50];
 }
 
 const families = [
   ['gemini-4-neon', [10, 1, 40]],
+  ['gemini-pro-orchestrator-neon', [10, 1, 40]],
   ['gemini-4-carbon', [10, 1, 80]],
   ['gemini-4-hydrogen', [10, 1, 60]],
+  ['gemini-helium', [10, 1, 60]],
+  ['gemini-4-', [10, 1, 60]],
   ['claude-', [10, 1, 50]],
+  ['gpt-6', [10, 1, 60]],
   ['gpt-', [10, 2, 60]],
+  ['deepseek-v4', MODEL_CATALOG['deepseek-v4-pro'].rates],
   ['deepseek-', [0.66, 0.022, 1.98]],
+  ['glm-5', [10, 1, 40]],
 ];
 
 /** [Exact Price Accounting] Cache-equivalent cost of 1 compaction turn + suffix KV cache rewrite. */

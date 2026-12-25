@@ -72,7 +72,11 @@ progress.high { accent-color: var(--error) }
 #freeze[aria-pressed=true] { color: var(--surface); background: var(--teal) }
 #status.frozen { color: var(--accent); background: var(--tint) }
 @media (max-width: 420px) { .policy dl { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
-@media (max-width: 280px) { .policy .controls { flex-wrap: wrap } .policy select { flex-basis: 60% } }
+@media (max-width: 420px) {
+  .policy .controls { flex-wrap: wrap }
+  .policy select { flex-basis: 60% }
+  .policy button { flex: 1 }
+}
 .tabs { margin: 20px 0 14px; border-bottom: 1px solid var(--rule); flex-wrap: wrap }
 .tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted) }
 .tabs [aria-pressed=true] { color: var(--ink); border-color: var(--teal) }

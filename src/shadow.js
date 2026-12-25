@@ -47,7 +47,7 @@ function archive(root, id, target, body, details, cap = CAP, publish) {
   if (body.length > RECORD || cap > CAP || !(cap > 0)) throw Error('Over budget')
   const dir = directory(folder(root, id))
   return update(root, id, s => {
-    if (s.frozen || (details.bodyTokens !== undefined && !worthOffloading(s, details))) return false
+    if (s.disabled || s.frozen || (details.bodyTokens !== undefined && !worthOffloading(s, details))) return false
     if (details.sourceKey && s.recent.some(r => r.sourceKey === details.sourceKey)) return false
     const paths = files(dir, target)
     if (fs.existsSync(paths.meta) || fs.existsSync(paths.txt)) throw Error('Duplicate target')
@@ -106,14 +106,25 @@ function get(root, id, target, touch = true) {
   if (touch) hit(root, id, meta)
   return { meta, data }
 }
-function hit(root, id, meta) {
-  const path = files(directory(folder(root, id)), meta.target).meta
+function hit(root, id, records, reader = id) {
+  const matches = Array.isArray(records) ? records : [records]
+  if (!matches.length) return
+  const dir = directory(folder(root, id))
+  const feedback = s => {
+    for (const meta of matches) observeRecall(s, meta)
+  }
+  // The vault owner controls eviction, but only the reader's turn advances
+  // when an exact pointer resolves across sessions. Never nest session locks.
   update(root, id, s => {
     const now = new Date()
-    regular(path)
-    fs.utimesSync(path, now, now)
-    observeRecall(s, meta)
+    for (const meta of matches) {
+      const path = files(dir, meta.target).meta
+      regular(path)
+      fs.utimesSync(path, now, now)
+    }
+    if (reader === id) feedback(s)
   })
+  if (reader !== id) update(root, reader, feedback)
 }
 function list(root, id) {
   const dir = folder(root, id)

@@ -115,7 +115,12 @@ test('badge is one user-only step per turn, honors opt-out and warning override'
   env.AGY_LIVE_COMPACT_USER_BADGE = '0'
   assert.deepEqual(invoke(0), {})
   env.AGY_LIVE_COMPACT_WARN_TOKENS = '200'
+  assert.deepEqual(invoke(0), {})
+  append(input, model(2, 323999, 0))
+  assert.deepEqual(invoke(0), {})
+  append(input, model(3, 324000, 0))
   assert.match(JSON.stringify(invoke(0)), /live_compact_notice/)
+  assert.deepEqual(invoke(0), {})
 })
 
 test('empty telemetry and checkpoint-only generation do not invent warnings', t => {
@@ -338,4 +343,89 @@ test('read observations survive a writer interruption, are folded once and stay 
   assert.equal(f.state().tau, tau)
   assert.ok(!fs.existsSync(path + '.batch'))
   assert.ok(!JSON.stringify(context(f.root, id, { action: 'stats' })).includes('pendingReads'))
+})
+
+test('external MCP honors physical pressure, preset, session disable and duplicate protection', t => {
+  const f = fixture(t)
+  const id = f.input.conversationId
+  const full = join(f.base, 'transcript_full.jsonl')
+  const body = 'x'.repeat(8000)
+  const toolCall = { name: 'mcp_data_lookup', id: 'lookup' }
+  const post = () => handle(f.root, { ...f.input, hookEventName: 'PostToolUse', stepIdx: 11, toolCall })
+  const change = (action, preset) => context(f.root, id, { action, preset })
+  fs.writeFileSync(full, JSON.stringify({ type: 'MCP_TOOL', step_index: 11, tool_call_id: 'lookup', result: body }))
+  update(f.root, id, s => { s.promptTokens = 435999 })
+  assert.deepEqual(post(), {})
+  update(f.root, id, s => { s.promptTokens++ })
+  for (const preset of ['paper-v1', 'experimental']) {
+    change('configure', preset)
+    assert.deepEqual(post(), {})
+  }
+  change('configure', 'latest')
+  change('disable')
+  const open = fs.openSync
+  const probe = t.mock.method(fs, 'openSync', (...args) => open(...args))
+  assert.deepEqual(post(), {})
+  assert.ok(!probe.mock.calls.some(({ arguments: args }) => args[0] === full))
+  probe.mock.restore()
+  assert.equal(f.state().archivedOutputs, 0)
+  change('enable')
+  assert.match(post().overwriteResult, /shadow:ingress:/)
+  assert.deepEqual(post(), {})
+  assert.equal(f.state().archivedOutputs, 1)
+  assert.equal(get(f.root, id, f.state().recent[0].target, false).data.toString(), body)
+})
+
+test('disabled hooks keep telemetry but suppress wrapping, badges, notices and automatic recovery', t => {
+  const f = fixture(t)
+  const id = f.input.conversationId
+  const ctx = (action, extra) => context(f.root, id, { action, ...extra })
+  const invoke = () => f.hook('PreInvocation', { invocationNum: 0 })
+  const toolCall = tool('cat text')
+  f.hook('SessionStart')
+  ctx('checkpoint', { summary: 'kept' })
+  ctx('disable')
+  assert.deepEqual(f.hook('PreToolUse', { toolCall }), {})
+  assert.ok(f.hook('PreToolUse', { toolCall, conversationId: 'another' }).overwrite)
+  stage(f.root, id, toolCall.id, 'stale', 0)
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+  update(f.root, id, s => { s.archivedOutputs++ })
+  append(f.input, model(1, 4000, 0))
+  assert.deepEqual(invoke(), {})
+  append(f.input, model(2))
+  assert.deepEqual(invoke(), {})
+  append(f.input, { type: 'CHECKPOINT', step_index: 3 })
+  assert.deepEqual(invoke(), {})
+  assert.equal(ctx('stats').compactions, 1)
+  assert.equal(ctx('stats').promptTokens, 451302)
+  ctx('enable')
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+  assert.deepEqual(invoke(), {})
+  assert.ok(f.hook('PreToolUse', { toolCall }).overwrite)
+  append(f.input, model(4))
+  assert.match(JSON.stringify(invoke()), /live_compact_notice/)
+  append(f.input, { type: 'CHECKPOINT', step_index: 5 })
+  assert.match(JSON.stringify(invoke()), /penro_directory.*kept/)
+})
+
+test('native catalog views and failed archive reads never earn miss or reuse credit', t => {
+  const f = fixture(t)
+  const target = 'ingress:' + 'b'.repeat(32)
+  update(f.root, f.input.conversationId, s => { s.recent = [{ target, calls: 0 }] })
+  function pair(path, result) {
+    const toolCall = { name: 'view_file', id: 'view', args: { path } }
+    const event = { ...f.input, toolCall }
+    handle(f.root, { ...event, hookEventName: 'PreToolUse' })
+    handle(f.root, { ...event, hookEventName: 'PostToolUse', toolResult: result })
+  }
+  for (const path of ['.penro/catalog', '.penro/own/catalog/index.json']) pair(path, {})
+  for (const result of [{ isError: true }, { error: 'unavailable' }, { status: 'FAILED' },
+    { success: false }, { exitCode: 2 }]) pair(target, result)
+  assert.equal(f.state().estimators.archiveMisses, 0)
+  assert.equal(f.state().recallHits, 0)
+  assert.equal(f.state().tau, 10)
+  pair(target, { exitCode: 0 })
+  pair(target + '#L2-L5', { exitCode: 0 })
+  assert.equal(f.state().estimators.archiveMisses, 1)
+  assert.equal(f.state().recallHits, 1)
 })

@@ -8,7 +8,7 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.1 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.2 · Node.js 22+
 
 ## v0.2.1 实测基准（前后端 12 题成对 24 跑）
 
@@ -30,7 +30,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通�
 
 ![AGY Live Compact v0.2.1 论文对齐长程基准实测对比](docs/benchmark-agy-v021-paper-swe-longds.png)
 
-## 安装与检查
+## 安装与检查 v0.2.2
 
 安装前请先审查源码和命令权限。使用 Node.js 22 或更高版本，按需运行以下命令。
 
@@ -66,7 +66,11 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 
 ## 会话控制
 
-在 **Live Compact** 侧栏选择会话，切换 Preset 或点击 Freeze / Resume。
+在 **Live Compact** 侧栏选择会话后，点击 **Disable** 可暂停该会话的命令包装、
+自动归档、提醒和原生压缩后的自动恢复。**Enable** 恢复原有策略，保留此前的冻结设置。
+停用期间仍可手动读取已有归档和检查点、搜索内容、查看统计。
+
+面板还可以切换 Preset 或点击 Freeze / Resume。
 面板直接调用应用专用的 `live_compact_app_inspect`，无需模型生成消息。
 冻结会暂停新命令包装、归档和预警。已有卡片、检查点与原生压缩后的恢复仍可用。
 命令行 `preset` 不带参数时显示当前设置。命令默认使用活动会话，可通过
@@ -81,7 +85,7 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 | --- | --- | --- | --- |
 | 归档与文件重读识别 | 识别 `read_file` / `view_file` / `grep_search` 与 Shell 读取操作数，过滤报错调用与非读命令（支持 Windows 盘符/UNC 与 POSIX 转义） | 论文版有界估计器 | 同 `latest` |
 | 宽泛检索（`find`） | 默认上限 20 条匹配并附带 `narrowingHint` 续读提示 | 默认返回前 20 条（无附加提示） | 同 `latest` |
-| 归档回访反馈 | 主线累计比率（分母有界） | 主线累计比率（分母有界） | 按用户轮去重并随时间衰减，安静轮次 `τ` 平滑回落 |
+| 归档回访反馈 | 有策略评估且没有回查的工作轮结束后，历史未命中计数和 `τ` 高出基线的部分均乘以 0.9 | 累计比率，安静轮次不衰减 | 按用户轮去重并随时间衰减，安静轮次 `τ` 平滑回落 |
 | 输出过期与驻留步数 | 主线复用周期 `τ` 与轮次过期 | 主线复用周期 `τ` 与轮次过期 | 按原生压缩间隔估算驻留步数，维护 256 条跨轮滑动窗口 |
 | 宿主历史边界（Tier 3） | Antigravity 默认订阅 Hook 为 append-only（不改写前序 `messages[]`）；大输出入站卸载、动态 `p90` 刹车预警与原生压缩后 `<penro_directory>` 恢复全量生效 | 同左 | 同左 |
 
@@ -97,31 +101,44 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 | 查看第 10 至 50 行 | `{"action":"read","target":"ingress:<id>#L10-L50"}` |
 | 读取可逆 JSON 视图 | `{"action":"read","target":"ingress:<id>","readable":true}` |
 | 配置当前会话 | `{"action":"configure","preset":"latest","frozen":false}` |
+| 停用或启用当前会话 | `{"action":"disable"}` 或 `{"action":"enable"}` |
 | 续读 | `{"action":"read","target":"ingress:<id>","offset":51,"limit":20,"charOffset":0}` |
 | 查找 | `{"action":"find","query":"/error/i"}` 或普通字符串 |
 | 保存锚点 | `{"action":"checkpoint","summary":"已通过测试","decisions":["保留接口"],"constraints":["仅离线"],"files":["src/a.js"],"next":["复查"]}` |
 | 读取最近锚点或统计 | `{"action":"checkpoint"}` 或 `{"action":"stats"}` |
 
 用卡片中的真实 ID 替换占位符。行号、offset 从 1 开始。长行按 nextLine 与
-nextCharOffset 续读，字符位置从 0 开始。单次最多 200 行、12,000 个 UTF-16
+nextCharOffset 续读，字符位置从 0 开始。默认读取 120 行，显式指定范围或 limit
+时最多读取 400 行，每页最多 24,000 个 UTF-16
 代码单元。正则限时 250 ms，每次最多扫描 64 MiB。默认查询所选会话。
 锚点可加 `archives` 字符串数组，单条最多 12,000 字节，保留最近 20 条。
 检测到新的原生 CHECKPOINT 时，一次性注入最近锚点及最多 12 个归档指针。
 模型用量与检查点只读取转录末尾 256 KiB，较早事件可能已移出范围。
 默认读取原文。`readable` 视图中的 `@@json-layout` 保存原始空白，`@@continued`
 分段显示长行。按视图行号翻页，完整视图可用 `recoverBody` 还原。
-`find` 默认返回 20 条原文匹配。在 latest 和 experimental 下，未指定 limit
+`find` 默认返回 20 条原文匹配，最多 200 条。在 latest 和 experimental 下，未指定 limit
 且达到上限时会附带 `narrowingHint`。
+
+同一用户轮内，分页读取或多次搜索命中同一归档只计一次回查。每轮最多记录
+256 个不同来源，包含已保存的检查点。目录和索引浏览、查找失败、搜索无结果均不计入反馈。
 
 ## 成本和边界
 
+上下文占用低于 450,000 tokens 窗口的 65% 时，成功执行的定向只读命令
+（`cat`、`sed`、`nl`、`head`、`tail`、`jq`、`awk`、`grep`、`rg`）
+可直接保留不超过 12,000 字节的输出。混合命令和执行失败的读取仍按常规策略判断。
+
 缓存命中率取自最近模型步骤的缓存读取量除以输入与缓存读取之和。
 Penro Loop v1.2.0 根据模型费率、上下文长度、重用间隔 τ 与重读概率 offload_q
-计算归档阈值，再按实际预览成本判断，至少净省 250 tokens 才归档。Gemini 4
-使用 Neon、Carbon、Hydrogen 的相对费率估计。Gemini 2.5 Pro 与 GPT-5.4 的
+计算归档阈值，再按实际预览成本判断。在 `latest` 下，若当前上下文加上即将进入的
+Shell 或外部 MCP 输出达到 450,000 减去制动余量，即使常规成本判断建议保留原文，
+也可在宿主压缩前提前归档大输出。归档仍须超过大小下限，且至少净省 250 tokens。
+Gemini 4、Helium、Neon 编排器、GPT-6、DeepSeek V4 和 GLM-5 的别名在缺少精确费率时
+使用相对估计。Gemini 2.5 Pro 与 GPT-5.4 的
 价格分界分别为 200K、272K，独立于物理预警线。
 
-预警线为 450,000 减去制动余量。最近 20 次正增长各自限幅到 12,000 tokens，
+默认预警线为 450,000 减去制动余量。即使手动调低预警线，窗口占用低于 72% 时
+也不会发送检查点提醒。最近 20 次正增长各自限幅到 12,000 tokens，
 用两倍 p90 与窗口最大值中的较大者加 400，再限制到 12,000–24,000。
 面板显示当前 p90、余量与预警线。读取文件和搜索会在调用成功后更新重用统计。
 
