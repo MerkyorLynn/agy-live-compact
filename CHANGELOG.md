@@ -3,6 +3,7 @@
 ## [0.2.1] - 2026-12-24
 
 - Added cryptographic bundle verification for prior published `agy-live-compact` releases (`0.1.0`, `0.2.0`) so `npx agy-live-compact install` and `uninstall` upgrade or remove existing unmodified installations atomically in one command while continuing to reject tampered plugin files.
+- **v0.2.1 Paired Frontend + Backend Benchmark (`agy 1.6.4` · `gemini-helium-high`, 12 paired tasks / 24 runs / 402 checks)**: Passed **`401/402` checks (`99.75%`, `+1` vs Stock `400/402`; Backend `6/6` · `276/276` 100%)**, cutting total input by **`-57.66%`** (`55.73M → 23.59M`, saving `32.13M` tokens), uncached input by **`-48.34%`** (Backend **`-55.13%`**), mean step context by **`-57.90%`** (`160.6K → 67.6K`), and peak context by **`-29.97%`** (`404.1K → 283.0K`; heavy backend tasks `3-coldstore`/`5-restore`/`6-grid` dropped `76%–78%`), with **`265` archived outputs**, **`127` recalls**, **`0` native checkpoints**, and KV hit **`92.74%`** (Backend `93.65%`). Chart: [benchmark-agy-v021-fe-be.png](docs/benchmark-agy-v021-fe-be.png) *(Paper-aligned `arXiv:2612.27532` SWE + LongDS chart on `gemini-4-neon-xhigh` will be appended upon completion)*.
 
 ## [0.2.0] - 2026-12-24
 
