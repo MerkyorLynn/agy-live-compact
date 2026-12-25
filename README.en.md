@@ -7,9 +7,21 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md)
+and the global view. [中文](README.md) · v0.2.1 · Node.js 22+
 
-## Install v0.2.0
+## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
+
+Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription channel), 6 eight-turn backend marathons (276 checks) + 6 WebUniverse frontend tasks (126 checks):
+
+- **Pass rate**: **`401/402` (`99.75%`, `+1` check vs stock `400/402`)** — Backend **`6/6 · 276/276` (100%)**, Frontend `125/126`.
+- **Token reduction**: Total input **`55.73M → 23.59M (-57.66%, -32.13M tokens)`**, uncached input **`3.32M → 1.71M (-48.34%`**; Backend **`-55.13%`**), mean step context **`160.6K → 67.6K (-57.9%)`**, peak context **`404.1K → 283.0K (-30.0%`; heavy backend peaks reduced `76%–78%`)**.
+- **Cache & telemetry**: **`92.74%`** KV cache hit (Backend `93.65%`), `265` archived outputs, `127` recalls, `0` native checkpoints; after concurrent host load subsided, `5-restore` / `6-grid` / `06972` each ran **`10%–19%` faster** than stock.
+
+![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
+
+> Note: On the paper-aligned benchmark (`arXiv:2612.27532` · `gemini-4-neon-xhigh`), LongDS 94/94 is already complete (**`64/94 → 75/94 (+11.70 pp)`**, total input **`-12.3%`**, uncached **`-16.8%`**, KV hit **`97.55%`**); the full Paper SWE + LongDS chart will be added right here once Multi-step SWE finishes.
+
+## Install v0.2.1
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -102,18 +114,6 @@ records whitespace and `@@continued` splits long lines. Page by view line
 number and use `recoverBody` on the complete view to reconstruct the original.
 Find defaults to 20 original lines. With latest or experimental, reaching 20
 without an explicit limit adds a `narrowingHint` to the response.
-
-## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
-
-Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription channel), 6 eight-turn backend marathons (276 checks) + 6 WebUniverse frontend tasks (126 checks):
-
-- **Pass rate**: **`401/402` (`99.75%`, `+1` check vs stock `400/402`)** — Backend **`6/6 · 276/276` (100%)**, Frontend `125/126`.
-- **Token reduction**: Total input **`55.73M → 23.59M (-57.66%, -32.13M tokens)`**, uncached input **`3.32M → 1.71M (-48.34%`**; Backend **`-55.13%`**), mean step context **`160.6K → 67.6K (-57.9%)`**, peak context **`404.1K → 283.0K (-30.0%`; heavy backend peaks reduced `76%–78%`)**.
-- **Cache & telemetry**: **`92.74%`** KV cache hit (Backend `93.65%`), `265` archived outputs, `127` recalls, `0` native checkpoints; after concurrent host load subsided, `5-restore` / `6-grid` / `06972` each ran **`10%–19%` faster** than stock.
-
-![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
-
-> Note: The paper-aligned long-horizon benchmark (`arXiv:2612.27532` · `gemini-4-neon-xhigh`) is finishing its remaining runs and its chart will be added once complete.
 
 ## Economics and limits
 
