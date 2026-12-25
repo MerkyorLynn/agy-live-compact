@@ -19,7 +19,15 @@ Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription ch
 
 ![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
 
-> Note: On the paper-aligned benchmark (`arXiv:2612.27532` · `gemini-4-neon-xhigh`), LongDS 94/94 is already complete (**`64/94 → 75/94 (+11.70 pp)`**, total input **`-12.3%`**, uncached **`-16.8%`**, KV hit **`97.55%`**); the full Paper SWE + LongDS chart will be added right here once Multi-step SWE finishes.
+### Paper-Aligned Long-Horizon Benchmark (`arXiv:2612.27532` · `gemini-4-neon-xhigh` · 206/206 Complete)
+
+Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh` (official subscription append-only channel), LongDS-Bench v1.1 Lite (3 domains, 94 continuous turns) + Multi-step SWE (`css-layout` 5 stages + `react-19` 4 stages), 206 officially verified runs:
+
+- **Success rate**: Overall **`64/103 (62.14%) → 77/103 (74.76%, +12.62 pp / +13 tasks)`** — LongDS **`64/94 → 75/94 (+11.70 pp)`** (Kaggle `18 → 25/30`, Netflix `22 → 27/34`); Multi-step SWE **`0/9 → 2/9 (+22.22 pp)`** (`css` S2 `86/86` & S3 `25/25` full binary passes; on `react`, both arms reached `208–209/210 [99.0%–99.5%]` browser behavior checks across S2–S4, missing strict `1.0` binary threshold on 1–2 edge checks like `c-pick-today`).
+- **Token volume**: LongDS 94 turns total input **`56.03M → 49.12M (-12.34%)`**, uncached **`1.44M → 1.20M (-16.76%)`**, Kaggle/Edu peaks down `14.7%–14.9%`; deeper SWE iterations raised SWE total input `+26.1%` (overall `+8.7%`) while cutting React peak `-2.0%`.
+- **Cache, time & plugin telemetry**: KV cache hit **`96.74% → 96.85% (+0.11 pp)`** (LongDS `97.55%`, SWE `96.44%`); `17` offloads, `15` targeted recalls, `2` native checkpoint syncs, **`103,770` tokens directly saved**; overall real wall time `18,440s → 20,721s (+12.4%)`.
+
+![AGY Live Compact v0.2.1 Paper-Aligned SWE + LongDS Benchmark](docs/benchmark-agy-v021-paper-swe-longds.png)
 
 ## Install v0.2.1
 
