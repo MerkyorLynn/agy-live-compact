@@ -109,16 +109,22 @@ function launch(command, cwd) {
 async function run(config) {
   const { dataDir, conversationId: id, call, command, cwd } = config
   const child = launch(command, cwd)
-  const forwards = new Map()
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    const fn = () => child.kill(signal)
-    process.on(signal, fn)
-    forwards.set(signal, fn)
-  }
   let size = 0, chunks = []
   function flush() {
     for (const [out, data] of chunks) out.write(data)
     chunks = []
+  }
+  let terminated = false
+  const forwards = new Map()
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const fn = () => {
+      // Preserve partial output before the cancellation/timeout kills the tool process.
+      terminated = true
+      flush()
+      child.kill(signal)
+    }
+    process.on(signal, fn)
+    forwards.set(signal, fn)
   }
   for (const [stream, out] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
     stream.on('data', data => {
@@ -154,7 +160,7 @@ async function run(config) {
   try {
     root = dataRoot(dataDir)
     if (process.exitCode) recordRead(root, id, call, false)
-    if (!signal && size <= RECORD && Math.ceil(size / 4) > MIN_INGRESS) {
+    if (!signal && !terminated && size <= RECORD && Math.ceil(size / 4) > MIN_INGRESS) {
       const s = load(root, id)
       if (s.latestModel === 'unknown') s.latestModel = config.modelName
       const pureRead = code === 0 && size <= 12000 && isPureRead(command)

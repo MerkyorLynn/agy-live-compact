@@ -15,6 +15,81 @@ function execute(f, command, input = '') {
   return run('/bin/sh', ['-c', wrapped], { env: f.env, input })
 }
 
+function spawnWrapped(f, command) {
+  const toolCall = tool(command)
+  const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
+  return { child: spawn('/bin/sh', ['-c', 'exec ' + wrapped], { env: f.env, stdio: ['ignore', 'pipe', 'pipe'] }), toolCall }
+}
+
+async function waitForFile(path, timeout = 3000) {
+  const deadline = Date.now() + timeout
+  while (!fs.existsSync(path)) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for ' + path)
+    await new Promise(r => setTimeout(r, 10))
+  }
+}
+
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test('forwarded ' + sig + ' flushes buffered output before the child exits', { skip: win }, async t => {
+    const f = fixture(t)
+    const marker = join(f.input.cwd, 'ready-' + sig)
+    const command = "trap '' INT TERM HUP; echo EARLY; echo ERRLINE >&2; touch ready-" + sig + '; sleep 2.5; echo LATE'
+    const { child } = spawnWrapped(f, command)
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', d => { stdout += d })
+    child.stderr.on('data', d => { stderr += d })
+    await waitForFile(marker)
+    await new Promise(r => setTimeout(r, 250))
+    child.kill(sig)
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(sig + ' partial output was not flushed promptly')), 900)
+      const check = () => {
+        if (stdout.includes('EARLY\n') && stderr.includes('ERRLINE\n')) { clearTimeout(timer); resolve() }
+      }
+      child.stdout.on('data', check)
+      child.stderr.on('data', check)
+      check()
+    })
+    const [code] = await once(child, 'close')
+    assert.equal(code, 0)
+    assert.equal(stdout, 'EARLY\nLATE\n')
+    assert.equal(stderr, 'ERRLINE\n')
+  })
+}
+
+test('a command cancelled by signal is not shadow-archived even if it exits zero', { skip: win }, async t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  append(f.input, model(1))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const data = '0123456789abcdefghi\n'.repeat(800)
+  fs.writeFileSync(join(f.input.cwd, 'stream'), data)
+  const marker = join(f.input.cwd, 'ready')
+  const command = "trap '' INT TERM HUP; cat stream; touch ready; sleep 2.5; cat stream; exit 0"
+  const { child, toolCall } = spawnWrapped(f, command)
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  let stdout = '', stderr = ''
+  child.stdout.on('data', d => { stdout += d })
+  child.stderr.on('data', d => { stderr += d })
+  await waitForFile(marker)
+  await new Promise(r => setTimeout(r, 250))
+  child.kill('SIGTERM')
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('cancelled output was not flushed promptly')), 900)
+    const check = () => {
+      if (stdout.startsWith(data.slice(0, 80))) { clearTimeout(timer); resolve() }
+    }
+    child.stdout.on('data', check)
+    check()
+  })
+  const [code] = await once(child, 'close')
+  assert.equal(code, 0)
+  assert.equal(stdout, data + data)
+  assert.equal(stderr, '')
+  assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+})
+
 test('raw channels preserve cwd, stdin, environment, quotes and status', { skip: win }, t => {
   const f = fixture(t)
   f.env.SAMPLE = 'keep this'

@@ -8,7 +8,7 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.2 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.3 · Node.js 22+
 
 ## v0.2.1 实测基准（前后端 12 题成对 24 跑）
 
@@ -30,7 +30,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通�
 
 ![AGY Live Compact v0.2.1 论文对齐长程基准实测对比](docs/benchmark-agy-v021-paper-swe-longds.png)
 
-## 安装与检查 v0.2.2
+## 安装与检查 v0.2.3
 
 安装前请先审查源码和命令权限。使用 Node.js 22 或更高版本，按需运行以下命令。
 
