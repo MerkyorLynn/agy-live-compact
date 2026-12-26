@@ -7,7 +7,7 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.2.2 · Node.js 22+
+and the global view. [中文](README.md) · v0.2.3 · Node.js 22+
 
 ## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
 
@@ -38,7 +38,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 con
 
 </details>
 
-## Install v0.2.2
+## Install v0.2.3
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.

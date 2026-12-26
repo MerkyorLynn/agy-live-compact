@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.3] - 2026-12-27
+
+- Flush buffered stdout/stderr before forwarding SIGINT, SIGTERM or SIGHUP to a wrapped shell command, so partial output survives cancellation and timeouts instead of being dropped when the runner is stopped.
+- Skip Shadow Vault offloading for a wrapped command that received a forwarded termination signal, even when the child exits with status 0 after trapping it.
+- Add regression tests for signal-forwarded partial output and cancelled-command offloading.
+
 ## [0.2.2] - 2026-12-26
 
 - Count each recalled source once per user turn, up to 256 sources. Directory and index views, failed lookups and empty searches leave feedback unchanged. In `latest`, quiet working turns decay stale miss feedback by 0.9.

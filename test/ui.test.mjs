@@ -59,7 +59,7 @@ for (const conversation of [true, false]) {
     }
     const init = await request('ui/initialize')
     assert.equal(init.params.appInfo.name, 'Live Compact')
-    assert.equal(init.params.appInfo.version, '0.2.2')
+    assert.equal(init.params.appInfo.version, '0.2.3')
     const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
     await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
       hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
