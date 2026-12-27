@@ -19,18 +19,19 @@ Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription ch
 
 ![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
 
-### v0.2.2 Native 1M Paper-Aligned Long-Horizon Benchmark (`arXiv:2612.27532` §4.2 Table 3 · `gemini-4-neon-xhigh` · 306/306 Clean Sweep)
+### v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
 
-Antigravity CLI · `gemini-4-neon-xhigh` (true native 1M context window), single-session continuous `LongDS-145` (4 projects, 145 continuous turns, judged by independent `GLM-5.3 Flash temp=0` official XML evaluator) + continuous `React-8` (8-stage full-stack migration, verified by official Playwright + Vitest suites), `306/306` paired runs/turns — **winning all 8 tracked dimensions simultaneously**:
+Antigravity CLI · `gemini-4-neon-xhigh`, paired across both **Native 1M (recommended production window, 306/306)** and **Forced 275K (`override 258K`, 306/306)** (`LongDS-145` judged by `GLM-5.3 Flash temp=0` official XML evaluator; `React-8` verified by official Playwright + Vitest suites):
 
-- **Accuracy & continuous score**: `LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`** (`food 13 → 23/33`); `React-8` mean continuous score **`98.43% → 99.23% (+0.80 pp)`**, holding a flat **`99.52%`** across S1–S7 with zero degradation and finishing S8 at **`97.14% (+1.16 pp vs stock 95.98%)`**.
-- **Token volume**: Combined total input **`337.54M → 258.94M (-23.29%, saving 78.60M tokens)`** (`LongDS-145 -29.08%`, `React-8 -8.00%`); uncached input **`7.47M → 5.60M (-25.04%)`**; output tokens **`1.97M → 1.79M (-9.30%)`**.
-- **Cache, stability & speed**: Combined KV cache hit **`97.79% → 97.84% (+0.05 pp)`** (`React-8` **`+0.56 pp`** to `97.60%`); native checkpoints **`170 → 99 (-41.8%)`**; end-to-end wall time **`21,150s → 18,454s (-12.75%, 45 minutes faster)`** (`LongDS-145` alone **`-18.53% / 44.2 min faster`**).
+- **Native 1M (8/8 clean sweep)**: `LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`** (`food 13 → 23/33`); `React-8` mean **`98.43% → 99.23% (+0.80 pp)`** (flat `99.52%` S1–S7, S8 `95.98% → 97.14%`); total input **`337.54M → 258.94M (-23.29%, saving 78.60M tokens)`**, uncached **`-25.04%`**, output **`-9.30%`**, KV **`97.84%`**, native checkpoints **`170 → 99 (-41.8%)`**, wall time **`-12.75%` (45 min faster)**.
+- **Forced 275K boundary check (transparent disclosure)**: Because Antigravity's native subscription hook is strictly append-only (L1 ingress archiving + MCP recall without in-place L2/L3 history deletion), artificially clamping a 1M model down to 258K causes recalled passages to append to the tail and increases native checkpoints (`11 → 16` on LongDS: `100 → 90/145`, first three projects `24/31/19` vs `25/32/19`, drop isolated to `movies 24 → 16`; `7 → 8` on React-8: S1–S7 `98.1%–99.1%`, S8 `14.6%`). **Takeaway: Always run AGY native hook mode on its native 1M window.**
 
-![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
+![AGY Live Compact v0.2.2 Native 1M and 275K Dual-Track Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m-275k.png)
 
 <details>
-<summary>Previous version archive: v0.2.1 Paper §4.1 (206/206: LongDS-94 + SWE 9 stages)</summary>
+<summary>Previous version archive: v0.2.2 Native 1M single-track &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+
+![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
 
 Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 continuous turns) + Multi-step SWE (9 stages): Overall **`64/103 (62.14%) → 77/103 (74.76%, +12.62 pp)`**, LongDS total input **`-12.34%`**, uncached **`-16.76%`**, KV **`96.74% → 96.85%`**.
 
