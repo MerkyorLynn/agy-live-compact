@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
-import { fixture, run, node, tool, append, model } from './support.mjs'
+import { fixture, run, node, tool, append, model, win } from './support.mjs'
 import { layout } from '../src/manager.js'
 import { context } from '../src/context.js'
 import { telemetry, TAIL } from '../src/telemetry.js'
@@ -10,6 +10,7 @@ import { digest, json, update } from '../src/storage.js'
 import { economics, SessionEstimators, resolvePriceRates, resolvePricingCliff, registerOffload, observeRecall, observeInvocation, configure, worthOffloading } from '../src/penro-policy.js'
 import { stage } from '../src/receipts.js'
 import { handle } from '../src/hook-cli.js'
+import { wrap, shouldSkipWrap } from '../src/shell-runner.js'
 import { failedCalls, readTargets, fileTargets } from '../src/penro-read-targets.js'
 import { get } from '../src/shadow.js'
 
@@ -58,6 +59,410 @@ test('skip trivial commands, daemon, wrong tool, missing command and recursion',
     assert.deepEqual(pre(call), {})
   }
   assert.match(pre(tool('pwd && seq 10000')).overwrite.CommandLine, /shell-runner/)
+})
+
+test('skip Antigravity plugin/auth CLIs, plugin script paths, AGY_ACCOUNT and AGY_LIVE_COMPACT_SKIP_COMMANDS', t => {
+  const { root, input } = fixture(t)
+  const pre = (cmd, env) => wrap({ ...input, hookEventName: 'PreToolUse', toolCall: tool(cmd) }, root, env)
+  const skipped = [
+    String.raw`& "C:\Test Profile\.gemini\config\plugins\github\skills\github\scripts\gh.cmd" auth status`,
+    String.raw`& 'C:\Test Profile\.gemini\config\plugins\custom\bin\helper.ps1' list`,
+    'gh auth status',
+    'gh.cmd api repos/MerkyorLynn/agy-live-compact/issues/3',
+    'cd repo && /usr/local/bin/gh pr list',
+    'gdrive readonly ls --max 3',
+    'gdocs read 12345',
+    'gsheets get 12345',
+    'gslides export 12345',
+    'gmail list --max 5',
+    'gcalendar list',
+    'gcal today',
+    'gworkspace status',
+    'gws drive ls',
+    'agy --version',
+    'AGY_ACCOUNT=work custom-cli list',
+    'env FOO=1 AGY_ACCOUNT=personal mytool run',
+    "$env:AGY_ACCOUNT='work'; custom-cli list",
+    'set AGY_ACCOUNT=work && custom-cli list',
+    String.raw`cmd /c "C:\Test Profile\.gemini\config\plugins\custom\run.cmd" --json`,
+    'node /tmp/profile/.gemini/config/plugins/my-plugin/cli.js status',
+    'FOO=1 env -u BAR command gh issue view 3 2>&1',
+    String.raw`& 'C:\Program Files\GitHub CLI\GH.EXE' status`,
+    String.raw`& "\\host\share\bin\GMAIL.BAT" list`,
+    String.raw`& 'C:\test''s folder\gh.cmd' status`,
+    '& "C:\\bin\\g`h.cmd" api user',
+    'g`h.cmd auth status',
+    'Write-Host "a`"b"; & gh.cmd status',
+    'Write-Host ok; `\r\n  & gdocs read 1',
+    String.raw`cmd /c "C:\Program Files\bin\gh.cmd" api "repos/mock/project"`,
+    'cmd /c gh.cmd auth status',
+    String.raw`cmd /c ""C:\Program Files (x86)\bin\gh.cmd" status"`,
+    String.raw`cmd /d /s /c ""C:\My & Your\bin\gh.cmd" api user 2>&1"`,
+    "cmd /c 'gh.cmd auth status'",
+    'cmd /C"gh.cmd auth status"',
+    'cmd /c "C:\\bin\\gh.cmd auth status"',
+    'cmd /c "`"C:\\Program Files\\bin\\gh.cmd`" status"',
+    'pwsh -command "& `"C:\\Program Files\\bin\\gh.cmd`" status"',
+    '& {gh.cmd auth status}',
+    '$result = gh api user',
+    '${env:AGY_ACCOUNT} = "work"; custom list',
+    'node .gemini\\config\\plugins\\custom\\tool.js',
+    'py ~\\.gemini\\config\\plugins\\x\\tool.py',
+    'node --import .gemini/config/plugins/x/auth.js main.js',
+    'python -O .gemini/config/plugins/x/auth.py',
+    'sh -e -c "gh status"',
+    'env -S "FOO=1" gh status',
+    'echo "`gh api user`"',
+    'echo `gh api user` | head',
+    'echo `pwd`; gh status',
+    'cat <<EOF\n$(gh api user)\nEOF',
+    'cmd.exe /d /s /C "echo ready && gdrive ls"',
+    String.raw`cmd /c ""C:\Program Files\bin\gh.cmd" auth status"`,
+    String.raw`cmd /c "C:\Program Files\bin\gh.cmd" auth status`,
+    'cmd /c "set AGY_ACCOUNT=work && custom status"',
+    'cmd /C set "AGY_ACCOUNT=work" && custom status',
+    'cmd /c call g^h.cmd status',
+    'set "AGY_ACCOUNT=work" & custom status',
+    '$Env:AGY_ACCOUNT = "work"; custom status',
+    "powershell.exe -NoProfile -Command \"& 'C:\\bin\\gdocs.ps1' read 1\"",
+    'pwsh -c "gh auth status"',
+    'pwsh -ExecutionPolicy Bypass -File .gemini/config/plugins/x/tool.ps1',
+    'bash -lc "cd work && gh status"',
+    'sh -c \'gdrive ls | head\'',
+    'env -S "gh auth status"',
+    'sudo -u build env --chdir work -- FOO=bar command -p gh auth status',
+    'export A=1 AGY_ACCOUNT=work; custom status',
+    'env "AGY_ACCOUNT=test name" custom status',
+    'if gh auth status; then echo ok; fi',
+    'true && (gh)',
+    '(cd work; (FOO=1 gh api user)) | cat',
+    'cat <(gh api user)',
+    'echo "$(gh api user)"',
+    'echo `gh api user`',
+    'echo prefix`gh api user`',
+    'echo before |& gh>out',
+    'gh&>out',
+    '2>&1 gh api user',
+    '<in 2>out gh api user',
+    'gh.cmd 2>&1 | cat',
+    'echo ok &>out; gcalendar list',
+    'g\\h api user',
+    'g\\\nh status',
+    '/opt/Program\\ Files/bin/gh auth status',
+    'node --require helpers.js ~/.gemini/config/plugins/x/cli.js',
+    'python3.12 -u .gemini/config/plugins/x/cli.py',
+    'node .gemini/config/plugins/x/cli.js>out'
+  ]
+  for (const cmd of skipped) {
+    assert.equal(shouldSkipWrap(cmd, {}), true, cmd)
+    assert.deepEqual(pre(cmd, {}), {}, cmd)
+  }
+  const wrapped = [
+    'cat gh.txt',
+    'cat agy-live-compact.log',
+    'grep gmail app.log',
+    'echo "gh auth status"',
+    'cat "a; gh.txt"',
+    'node scripts/build.mjs --plugin gh',
+    'git status && npm test',
+    'cat ".gemini/config/plugins/github/README.md"',
+    'echo AGY_ACCOUNT=work',
+    'set -- AGY_ACCOUNT=fake',
+    'echo C:\\temp; echo x\\; gh status',
+    'cmd /c "echo ok ^& gh.cmd"',
+    'cmd /c "echo ok; gh.cmd"',
+    'cat <<EOF\ngh status\nEOF',
+    'cat <<\\EOF\n$(gh status)\nEOF',
+    'echo "foo AGY_ACCOUNT=work"',
+    'echo "$env:AGY_ACCOUNT=work"',
+    'grep "set AGY_ACCOUNT=work" log',
+    'echo "x; gh auth status | gmail"',
+    'echo a\\; gh status',
+    'echo a\\| gdrive',
+    'echo "`" | gh`""',
+    'echo "${AGY_ACCOUNT}"',
+    'echo \'$(gh auth status)\'',
+    'echo gh # example ; gh',
+    'cat <<\'EOF\'\ngh auth status\nEOF',
+    'cat file 2>&1 | grep gh',
+    'echo foo &>gh',
+    'echo bar 2> gh.cmd',
+    'command -v gh',
+    'env -u AGY_ACCOUNT echo gh',
+    'cmd /c "echo gh auth status"',
+    String.raw`cmd /c "echo C:\Program Files (x86)\bin\gh.cmd"`,
+    'cmd /c echo ok ^& gh',
+    'sh -c "echo gh" gh',
+    'node build.js .gemini/config/plugins/x/cli.js',
+    'node -e "console.log(1)" .gemini/config/plugins/x/cli.js',
+    'python -c "print(1)" .gemini/config/plugins/x/cli.py',
+    'node not.gemini/config/plugins/x/cli.js',
+    'node .gemini/config/plugins-backup/x/cli.js',
+    'gh-helper status',
+    'cat shell-runner.js.log'
+  ]
+  for (const cmd of wrapped) {
+    assert.equal(shouldSkipWrap(cmd, {}), false, cmd)
+    assert.match(pre(cmd, {}).overwrite.CommandLine, /shell-runner/, cmd)
+  }
+  const customEnv = { AGY_LIVE_COMPACT_SKIP_COMMANDS: 'glab, linear.exe;  aws.cmd ' }
+  for (const cmd of ['glab mr list', 'linear issue view 1', String.raw`& "C:\bin\aws.cmd" s3 ls`]) {
+    assert.equal(shouldSkipWrap(cmd, customEnv), true, cmd)
+    assert.deepEqual(pre(cmd, customEnv), {}, cmd)
+  }
+  assert.equal(shouldSkipWrap('cat glab.log', customEnv), false)
+  assert.equal(shouldSkipWrap('cmd /c "GLAB.EXE issue list"', customEnv), true)
+  assert.equal(shouldSkipWrap('gh auth status', customEnv), true)
+  assert.equal(shouldSkipWrap('glab status', { AGY_LIVE_COMPACT_SKIP_COMMANDS: ' ,; ' }), false)
+  assert.equal(shouldSkipWrap('glab status', {}), false)
+})
+
+function checkCommands(skipped, wrapped) {
+  for (const cmd of skipped) assert.equal(shouldSkipWrap(cmd, {}), true, cmd)
+  for (const cmd of wrapped) assert.equal(shouldSkipWrap(cmd, {}), false, cmd)
+}
+
+test('PowerShell assignment spacing preserves executable positions', () => {
+  checkCommands([
+    '$result=gh auth status', '$result= gh api user', '$result =gh auth status',
+    '$env:GH_TOKEN=gh auth token', '$script:result =gh api user',
+    'pwsh -Command "$r=gh.cmd issue list"', '$r=Get-Content ids | gh api user'
+  ], ['$result="gh auth status"', "$result='gh'", '$env:GH_TOKEN="gh auth token"',
+    '$r=Write-Output gh', 'echo $result=gh'])
+})
+
+test('braced PowerShell assignments distinguish commands from string values', () => {
+  for (const equals of ['=', '= ', ' =', ' = ']) {
+    checkCommands([
+      '${env:GH_TOKEN}' + equals + 'gh auth token',
+      '${script:result-name}' + equals + 'gdrive ls',
+      '${result with spaces}' + equals + 'node .gemini/plugins/x/tool.js',
+      '${env:AGY_ACCOUNT}' + equals + '"work"'
+    ], ['${env:GH_TOKEN}' + equals + '"gh auth token"', '${result}' + equals + "'gh'",
+      '${result}' + equals + 'Write-Output gh', 'echo ${result}' + equals + 'gh'])
+  }
+})
+
+test('PowerShell pipeline script blocks contain commands even without a shell prefix', () => {
+  checkCommands([
+    'Get-Content ids | ForEach-Object { gh issue view $_ }',
+    'Get-Content ids | %{gh issue view $_}', '$x=ForEach-Object {gh status}',
+    'Get-Content ids | ForEach-Object { ${env:AGY_ACCOUNT} = "work"; custom list }',
+    '1..3 | % {gh api user}', 'Get-Item x | Where-Object {gh auth status}',
+    'if (Test-Path .git) {gh pr list}', 'if ($ok) {echo yes} else {gh status}',
+    'ForEach-Object { if ($_) {gh auth status} }'
+  ], ['ForEach-Object { Write-Output gh }', 'Write-Output "ForEach-Object { gh status }"',
+    'if (Test-Path .git) {Write-Output gh}'])
+})
+
+test('PowerShell script blocks follow balanced expressions at any nesting level', () => {
+  const deep = 'if ' + '('.repeat(128) + 'Test-Path .git' + ')'.repeat(128)
+  checkCommands([
+    deep + ' {gh pr list}',
+    'if ((Test-Path .git) -and $ok) {gh pr list}',
+    'if (Test-Path (Join-Path $PWD ".git")) {gh pr list}',
+    'while (((Test-Path (Join-Path $PWD ")")))) {if ($ok) {${token}=gh auth token}}',
+    'if (($ok)) {${env:AGY_ACCOUNT} = "work"}',
+    'if (($ok)) {node .gemini/plugins/x/tool.js}'
+  ], [deep + ' {Write-Output gh}', 'if ((Test-Path .git) -and $ok) {Write-Output gh}',
+    'if (Test-Path (Join-Path $PWD ".git")) {Write-Output "{gh pr list}"}'])
+})
+
+test('cmd switch quoting stays local to the payload, including after wrappers', () => {
+  const prefix = 'env cmd.exe /d /s /c '
+  checkCommands([
+    prefix + String.raw`""C:\Program Files (x86)\bin\gh.cmd" status"`,
+    "echo `gh search repos 'cmd /c powershell'`"
+  ], [
+    prefix + String.raw`""C:\Program Files (x86)\bin\echo.cmd" gh status"`,
+    prefix + 'echo ok ^& gh'
+  ])
+})
+
+for (const flag of ['/c', '/k']) {
+  test(`cmd ${flag} keeps separately quoted executables and arguments intact`, () => {
+    const executables = [
+      'gh.exe', String.raw`bin\gh.exe`, String.raw`C:\gh.exe`,
+      String.raw`tools\GitHub CLI\gh.exe`, String.raw`C:\Program Files\GitHub CLI\gh.exe`
+    ]
+    checkCommands(executables.map(exe => `cmd ${flag} "${exe}" issue list --search "is:open bug"`), [
+      `cmd ${flag} "echo" "gh auth status"`,
+      `cmd ${flag} "echo" "a & gh auth status"`
+    ])
+  })
+
+  test(`cmd ${flag} distinguishes a quoted command body from a lone quoted path`, () => {
+    checkCommands([
+      `cmd ${flag} "echo "a b" && gh api user" 2>&1`,
+      `cmd ${flag} "C:\\Program Files\\GitHub CLI\\gh.exe"`,
+      'cmd ' + flag + ' "`"C:\\Program Files\\bin\\gh.cmd`" status"'
+    ], [`cmd ${flag} "echo "a & gh auth status""`])
+  })
+}
+
+test('cmd /c and /k parse the whole payload with quoted executables and arguments', () => {
+  checkCommands([
+    String.raw`cmd /d /s /c ""C:\Program Files\GitHub CLI\gh.exe" issue list --search "is:open bug""`,
+    String.raw`env cmd.exe /d /s /K ""C:\Program Files (x86)\bin\gh.cmd" issue list --search "a b""`,
+    'cmd /c "gh api user" # note',
+    'cmd /c "echo "a b"" && gh api user'
+  ], [
+    'cmd /c "echo "gh auth status""',
+    'cmd /c "echo "a b" && echo "c d""',
+    'cmd /k "echo "a & gh auth status" && echo "c d""'
+  ])
+})
+
+test('cmd payloads treat apostrophes as ordinary characters and respect caret escapes', () => {
+  checkCommands([
+    "cmd /c \"echo it's OK && gh api user\"",
+    "cmd.exe /d /s /c \"echo it's OK | gdrive ls\"",
+    "cmd /c \"echo 'one & gh auth status & two'\""
+  ], ["cmd /c \"echo it's OK ^& gh api user\"", "cmd /c \"echo it's gh auth status\""])
+})
+
+test('literal directory changes follow the command chain and stay within their scope', () => {
+  const dir = '.gemini/config/plugins/foo'
+  checkCommands([
+    'cd ' + dir + ' && node cli.js', 'cd .gemini; cd config/plugins/foo; ./cli',
+    'cd ' + dir + ' || exit; node cli.js',
+    'Set-Location -Path "' + dir + ' bar"; node cli.js',
+    'Set-Location .gemini; Set-Location config\\plugins\\foo; node cli.js',
+    'cd .gemini && cd config\\plugins\\foo && node cli.js',
+    'cd .gemini; Push-Location -Path config\\plugins\\foo; node cli.js',
+    'Push-Location .gemini/plugins/x; pwsh -File run.ps1',
+    'env -C ' + dir + ' node cli.js', 'env --chdir ' + dir + ' node cli.js',
+    'env --chdir=' + dir + ' sh -c "node cli.js"', 'env -C' + dir + ' node cli.js',
+    'cd ' + dir + ' && (node cli.js)', 'cd ' + dir + ' && sh -c "node cli.js"',
+    'cmd /c "cd /d .gemini\\plugins\\foo && node cli.js"'
+  ], [
+    'cd ' + dir + ' && cat cli.js', 'cd ' + dir + ' && node ../../outside.js',
+    'cd ' + dir + ' || node cli.js',
+    'cd ' + dir + ' && cd ../../.. && node cli.js',
+    'Push-Location ' + dir + '; Pop-Location; node cli.js',
+    'cd .gemini; Push-Location config\\plugins\\foo; Pop-Location; node cli.js',
+    'env -C ' + dir + ' echo ok; node cli.js', '(cd ' + dir + '); node cli.js',
+    'echo "$(cd ' + dir + ')"; node cli.js', 'cd ' + dir + ' | cat; node cli.js',
+    'env --chdir=' + dir + ' node /tmp/cli.js', 'echo cd ' + dir + ' && node cli.js'
+  ])
+})
+
+test('paired POSIX backticks allow leading whitespace inside substitutions', () => {
+  checkCommands([
+    'echo ` gh search repos powershell `', 'echo "` gh search repos pwsh `"',
+    'echo ` gh auth status `', 'echo "`  gdrive ls `"', 'echo `\tgh api user`'
+  ], ["echo '` gh auth status `'", 'echo ` echo gh `', 'Write-Host "a` b"'])
+})
+
+test('POSIX substitutions and PowerShell escapes are independent of words in arguments', () => {
+  checkCommands([
+    "echo `gh search repos 'tools (PowerShell module)'`",
+    "echo `AGY_ACCOUNT=work tool 'tools (PowerShell module)'`",
+    "echo `node .gemini/plugins/x/tool.js 'tools (PowerShell module)'`",
+    'echo "prefix`gh auth status`" \'$env:PATH\'',
+    'g`d`rive ls', 'Write-Host "one`ntwo"; g`h auth token'
+  ], ['cat gh.txt', 'echo "gh auth"', "echo '`gh auth` (PowerShell module)'",
+    "echo `echo gh 'tools (PowerShell module)'`", 'Write-Host "one`ngh auth"',
+    'Write-Output g`d`rive', 'Write-Host "one`ntwo"'])
+})
+
+test('shell declarations with flags detect account assignments only', () => {
+  checkCommands([
+    'export AGY_ACCOUNT+=work; custom list', 'AGY_ACCOUNT+=work custom list'
+  ], ['echo AGY_ACCOUNT+=work', 'export OTHER=AGY_ACCOUNT+=work'])
+  for (const name of ['typeset', 'declare', 'export', 'local', 'readonly']) {
+    checkCommands([
+      name + ' -x AGY_ACCOUNT=work; custom list',
+      name + ' -r A=1 AGY_ACCOUNT="my account"; custom list'
+    ], [name + ' -p AGY_ACCOUNT', name + ' OTHER=AGY_ACCOUNT=work', 'echo ' + name + ' AGY_ACCOUNT=work'])
+  }
+})
+
+test('timeout, deno run and Node option operands expose the real script or executable', () => {
+  const script = '.gemini/plugins/x/app.js'
+  checkCommands([
+    'timeout 30 gh auth status', 'timeout -k 5 -s TERM 30s env FOO=1 gh api user',
+    'timeout --signal TERM --kill-after=1s -- 5s gh status',
+    'deno run ' + script, 'deno run --allow-read ' + script, 'node --env-file .env ' + script,
+    'deno run --env-file .env ' + script,
+    'deno run --conditions dev ' + script, 'deno run --env-file=.env ' + script,
+    'node --require=' + script + ' app.js', 'node --loader ' + script + ' app.js'
+  ], [
+    'timeout 30 echo gh', 'timeout -s gh 3 echo ok', 'deno run app.js ' + script,
+    'deno run --conditions dev app.js ' + script,
+    'deno run --env-file .gemini/plugins/x/.env app.js',
+    'node --env-file ' + script + ' app.js', 'node -C ' + script + ' app.js'
+  ])
+  for (const ext of ['js', 'ts', 'mjs', 'cjs']) {
+    checkCommands(['deno run --env-file .gemini/plugins/x/app.' + ext],
+      ['deno run --env-file app.' + ext + ' ' + script])
+  }
+  for (const flag of ['--env-file', '--env-file-if-exists', '-r', '--require', '--import', '--loader',
+    '--experimental-loader', '--conditions', '-C', '--input-type', '--max-old-space-size']) {
+    checkCommands(['node ' + flag + ' value ' + script], ['node ' + flag + ' value main.js ' + script])
+  }
+})
+
+test('auth command basenames and extensions match only in executable positions', () => {
+  const env = { AGY_LIVE_COMPACT_SKIP_COMMANDS: 'mocktool.cmd' }
+  const names = ['gh', 'gdrive', 'gdocs', 'gsheets', 'gslides', 'gmail', 'gcalendar', 'gcal',
+    'gworkspace', 'gws', 'agy', 'mocktool']
+  for (const name of names) {
+    for (const ext of ['', '.cmd', '.exe', '.bat', '.ps1', '.com']) {
+      const exe = name.toUpperCase() + ext
+      for (const cmd of ['bin\\' + exe, '& "C:\\mock bin\\' + exe + '"', 'cmd /c "' + exe + ' status"']) {
+        assert.equal(shouldSkipWrap(cmd, env), true, cmd)
+      }
+      for (const cmd of ['echo bin\\' + exe, 'cat >' + exe, 'command -v ' + exe, exe + '.log']) {
+        assert.equal(shouldSkipWrap(cmd, env), false, cmd)
+      }
+    }
+  }
+})
+
+test('PreToolUse leaves auth commands untouched and respects the hook environment', t => {
+  const { hook, env } = fixture(t)
+  const pre = command => hook('PreToolUse', { toolCall: tool(command) })
+  assert.deepEqual(pre('cmd.exe /c "gh.cmd auth status"'), {})
+  assert.ok(pre('glab mr list').overwrite)
+  env.AGY_LIVE_COMPACT_SKIP_COMMANDS = 'linear, GLAB.cmd'
+  assert.deepEqual(pre('glab mr list'), {})
+  assert.ok(pre('cat glab.log').overwrite)
+})
+
+test('relative plugin scripts respect Cwd and WorkingDirectory while data reads still wrap', t => {
+  const { root, input } = fixture(t)
+  for (const key of ['Cwd', 'WorkingDirectory']) {
+    const pre = command => {
+      const call = tool(command)
+      call.args[key] = join('.gemini', 'config', 'plugins', 'example')
+      return wrap({ ...input, toolCall: call }, root, {})
+    }
+    for (const cmd of ['node ./helper.js', 'pwsh -File helper.ps1', './helper', 'python bin/auth.py']) {
+      assert.deepEqual(pre(cmd), {}, cmd)
+    }
+    for (const cmd of ['cat helper.js', 'node ../../outside.js', 'node --version', 'git status']) {
+      assert.ok(pre(cmd).overwrite, cmd)
+    }
+  }
+  assert.equal(shouldSkipWrap('node .gemini/config/plugins/../../outside.js', {}), false)
+})
+
+test('the host can invoke a local auth shim in a spaced path without a wrapper', t => {
+  const { base, hook, env } = fixture(t)
+  const dir = join(base, 'mock bin')
+  fs.mkdirSync(dir)
+  const shim = join(dir, 'gh.cmd')
+  const command = win ? "& '.\\mock bin\\gh.cmd' auth status" : '"./mock bin/gh.cmd" auth status'
+  fs.writeFileSync(shim, win ? '@echo %TEST_AUTH_MARKER% %*\r\n' :
+    '#!/bin/sh\necho "$TEST_AUTH_MARKER $*"\n', { mode: 0o755 })
+  const result = hook('PreToolUse', { cwd: base, toolCall: tool(command) })
+  assert.deepEqual(result, {})
+  const proc = run(win ? 'powershell.exe' : '/bin/sh',
+    win ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command],
+    { cwd: base, env: { ...env, TEST_AUTH_MARKER: 'fixture' } })
+  assert.equal(proc.status, 0, proc.stderr)
+  assert.equal(proc.stdout.trim(), 'fixture auth status')
 })
 
 test('tail reads at most 256 KiB from 50 MiB and tolerates fragments', t => {

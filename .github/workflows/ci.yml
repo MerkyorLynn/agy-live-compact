@@ -22,6 +22,8 @@ jobs:
           - { os: macos-15-intel, node: 22 }
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Include the release tags and prior main builds for upgrade tests.
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}

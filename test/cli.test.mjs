@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { run, fixture, node, win } from './support.mjs'
-import { paths, layout } from '../src/manager.js'
+import { manage, paths, layout } from '../src/manager.js'
 import { json } from '../src/storage.js'
 
 function setup(t) {
@@ -83,6 +83,12 @@ test('pack dry run contains only runtime files and package documentation', () =>
   const [pack] = JSON.parse(p.stdout)
   assert.equal(pack.id, 'agy-live-compact@0.2.3')
   assert.equal(json('plugin.json').version, pkg.version)
+  assert.equal(fs.readFileSync('NOTICE', 'utf8').split('\n')[0], pkg.name + ' ' + pkg.version)
+  for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md']) {
+    const text = fs.readFileSync(file, 'utf8')
+    assert.ok(text.includes(file === 'CHANGELOG.md' ? '## [' + pkg.version + ']' : '· v' + pkg.version + ' ·'), file)
+    assert.ok(text.includes('AGY_LIVE_COMPACT_SKIP_COMMANDS'), file)
+  }
   const lock = json('package-lock.json')
   assert.equal(lock.version, pkg.version)
   assert.equal(lock.packages[''].version, pkg.version)
@@ -138,29 +144,55 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
   assert.equal(invoke('doctor').status, 0)
 })
 
-test('release installer verifies v0.2.1, refuses changes and preserves the bound vault', t => {
-  const { plugin, cli, invoke, root } = setup(t)
-  const tagged = run('git', ['rev-parse', '--verify', 'v0.2.1^{commit}'])
-  if (tagged.status !== 0) return t.skip('v0.2.1 tag not present in shallow checkout')
-  const data = join(root, 'prior-vault')
-  const { hooks, mcp } = layout(process.platform, data)
-  for (const path of paths) {
-    const target = join(plugin, path)
-    fs.mkdirSync(join(target, '..'), { recursive: true })
-    const bytes = run('git', ['show', 'v0.2.1:' + path], { encoding: 'buffer' })
-    assert.equal(bytes.status, 0)
-    fs.writeFileSync(target, bytes.stdout, { mode: path.startsWith('bin/') ? 0o755 : 0o644 })
-  }
-  fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks))
-  fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp))
-  const file = join(plugin, 'src/manager.js')
-  const original = fs.readFileSync(file)
-  fs.appendFileSync(file, '\n')
-  assert.equal(invoke('install').status, 1)
-  fs.writeFileSync(file, original)
-  assert.equal(cli('install').upgraded, true)
-  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.3')
-  assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
-  assert.equal(cli('install').changed, false)
-  assert.ok(cli('doctor').ok)
-})
+for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c']) {
+  test('verified upgrade from ' + revision + ' rejects changes and preserves the vault', t => {
+    const { plugin, cli, invoke, root } = setup(t)
+    const tagged = run('git', ['rev-parse', '--verify', revision + '^{commit}'])
+    if (tagged.status !== 0) return t.skip(revision + ' not present in shallow checkout')
+    const data = join(root, 'prior vault')
+    const { hooks, mcp } = layout(process.platform, data)
+    for (const path of paths) {
+      const target = join(plugin, path)
+      fs.mkdirSync(join(target, '..'), { recursive: true })
+      const bytes = run('git', ['show', revision + ':' + path], { encoding: 'buffer' })
+      assert.equal(bytes.status, 0)
+      fs.writeFileSync(target, bytes.stdout, { mode: path.startsWith('bin/') ? 0o755 : 0o644 })
+    }
+    fs.mkdirSync(data)
+    fs.writeFileSync(join(data, 'keep'), 'unchanged')
+    fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks))
+    fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp))
+    for (const rel of ['src/manager.js', 'src/shell-runner.js', 'README.md']) {
+      const file = join(plugin, rel)
+      const original = fs.readFileSync(file)
+      fs.appendFileSync(file, '\n')
+      assert.equal(invoke('install').status, 1)
+      assert.equal(fs.statSync(file).size, original.length + 1)
+      fs.writeFileSync(file, original)
+    }
+    if (revision === 'v0.2.2') {
+      // Fail only the staged -> live rename. The previous tree must be restored.
+      const rename = fs.renameSync
+      let failed = false
+      const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+        if (!failed && to === plugin) {
+          failed = true
+          throw Error('simulated swap failure')
+        }
+        return rename(from, to)
+      })
+      try {
+        assert.throws(() => manage(join(plugin, '../..')), /simulated swap failure/)
+      } finally { mock.mock.restore() }
+      assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.2')
+      assert.deepEqual(fs.readdirSync(join(plugin, '..')), ['agy-live-compact'])
+    }
+    assert.equal(cli('install').upgraded, true)
+    assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.3')
+    assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
+    assert.deepEqual(json(join(plugin, 'hooks.json')), hooks)
+    assert.equal(fs.readFileSync(join(data, 'keep'), 'utf8'), 'unchanged')
+    assert.equal(cli('install').changed, false)
+    assert.ok(cli('doctor').ok)
+  })
+}

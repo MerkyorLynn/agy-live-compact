@@ -68,7 +68,7 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 私有目录，放在插件之外。默认优先使用宿主的 `PLUGIN_DATA`，缺失时使用
 `~/.gemini/antigravity/plugin_data/agy-live-compact`。在外部终端运行 stats 或 doctor 时，
 如果宿主使用了不同目录，请传相同的 `--data-dir`。安装时指定的覆盖路径在两端生效。
-重复安装会检查文件。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
+再次运行 `install` 可校验并升级未修改的 v0.2.2，保留原数据目录。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
 
 **权限与隐私** 仅在可信工作区启用。PreToolUse 改写命令时显式返回
 `decision: "allow"`，可能改变宿主的逐条审批行为。完整输出可能包含密钥。
@@ -164,9 +164,18 @@ Gemini 4、Helium、Neon 编排器、GPT-6、DeepSeek V4 和 GLM-5 的别名在�
 | AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | 归档阈值下限 |
 | AGY_LIVE_COMPACT_WARN_TOKENS | 动态 | 每次压缩周期至多提醒一次 |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | 设为 0 关闭仅用户可见的归档提示 |
+| AGY_LIVE_COMPACT_SKIP_COMMANDS | 空 | 额外跳过包装的可执行文件名，用逗号、分号或空白字符分隔（如 `glab,linear`） |
 
-守护进程、简单内置命令和超长包装参数跳过。macOS 用 zsh，其他 Unix 用 sh，
-均以非登录模式（`-c`）运行。包装会缓冲输出，按两个管道的到达顺序合并归档，保留原始字节及
+为保留宿主凭证注入和插件启动脚本的校验，只要命令链或管道中任一环节调用
+`gh`（含 `gh.cmd`）、`gdrive`、`gdocs`、`gsheets`、`gslides`、`gmail`、`gcalendar`、
+`gcal`、`gworkspace`、`gws` 或 `agy`，`PreToolUse` 就会原样放行整条命令。
+设置 `AGY_ACCOUNT` 或运行 `.gemini/config/plugins/`、`.gemini/plugins/` 下的脚本时也会跳过包装。
+匹配时只看文件名，忽略大小写和 `.exe`、`.cmd`、`.bat`、`.ps1`、`.com` 后缀。
+请在启动 Antigravity 前通过宿主环境变量补充命令名。钩子只检查命令文本，无法解析别名或动态拼接的命令名。
+
+守护进程、简单命令和超长包装参数也会跳过。包装后的命令在 Windows 上使用 Windows PowerShell，
+在 macOS 上使用 zsh，其他 Unix 系统使用 sh（均以非登录模式 `-c` 运行）。
+包装器缓冲输出，按两个管道的到达顺序合并归档，保留原始字节及
 SHA-256。二进制、超过 8 MiB、空间不足或校验失败时直接透传，仍可能受宿主截断。
 每会话 256 MiB，按最近使用淘汰，失效指针无法恢复。面板显示最近 100 条归档。
 不建议交互式终端或持续输出任务依赖包装器。

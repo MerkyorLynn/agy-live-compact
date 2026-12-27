@@ -58,6 +58,44 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   })
 }
 
+for (const cause of ['SIGINT', 'SIGTERM', 'SIGHUP', 'overflow']) {
+  test(cause + ' preserves both blocked pipes past the background close deadline',
+    { skip: win, timeout: 10000 }, async t => {
+      const f = fixture(t)
+      const overflow = cause === 'overflow'
+      const data = Buffer.alloc(overflow ? RECORD / 2 + 1 : 512 * 1024, 0x41)
+      fs.writeFileSync(join(f.input.cwd, 'block'), data)
+      // Separate writes leave a final suffix in each child pipe while the
+      // runner's own stdout/stderr are full and its consumer is still paused.
+      const finish = 'echo first; echo second >&2; sleep 0.1; echo mid; echo mid >&2; ' +
+        'sleep 0.1; echo tail; echo end >&2; touch finished; exit 23'
+      const write = 'cat block; cat block >&2; '
+      const command = overflow ? write + finish :
+        "trap '" + finish + "' INT TERM HUP; " + write + 'touch ready; for i in 1 2 3 4 5; do sleep 0.2; done'
+      const { child } = spawnWrapped(f, command)
+      const closed = once(child, 'close')
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+      child.stdout.pause()
+      child.stderr.pause()
+      if (!overflow) {
+        await waitForFile(join(f.input.cwd, 'ready'))
+        child.kill(cause)
+      }
+      await waitForFile(join(f.input.cwd, 'finished'))
+      await new Promise(resolve => setTimeout(resolve, 400))
+      const stdout = [], stderr = []
+      child.stdout.on('data', b => stdout.push(b)).resume()
+      child.stderr.on('data', b => stderr.push(b)).resume()
+      assert.equal((await closed)[0], 23)
+      for (const [chunks, suffix] of [[stdout, 'first\nmid\ntail\n'], [stderr, 'second\nmid\nend\n']]) {
+        const result = Buffer.concat(chunks)
+        assert.equal(result.length, data.length + suffix.length)
+        assert.ok(result.subarray(0, data.length).equals(data))
+        assert.equal(result.subarray(data.length).toString(), suffix)
+      }
+    })
+}
+
 test('a command cancelled by signal is not shadow-archived even if it exits zero', { skip: win }, async t => {
   const f = fixture(t)
   f.hook('SessionStart')
@@ -110,6 +148,43 @@ test('background pipes do not delay the foreground shell result', { skip: win },
   assert.equal(p.status, 23)
   assert.equal(p.stdout, 'ready\n')
 })
+
+async function slowReader(t, f, command) {
+  const { child } = spawnWrapped(f, command)
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+  const stderr = []
+  let background = 0
+  const start = performance.now()
+  child.stderr.on('data', b => stderr.push(b))
+  child.stdout.on('data', b => {
+    background += b.length
+    child.stdout.pause()
+    setTimeout(() => child.stdout.resume(), 16)
+  })
+  const [code] = await once(child, 'close')
+  const elapsed = performance.now() - start
+  t.diagnostic(`closed in ${elapsed.toFixed(1)} ms after ${background} background bytes`)
+  assert.equal(code, 23)
+  assert.ok(background > 65536, 'background writer must fill the pipe')
+  assert.ok(elapsed < 1000, 'noisy background pipe delayed exit by ' + elapsed + ' ms')
+  return Buffer.concat(stderr)
+}
+
+test('a delayed background writer cannot fill the capture buffer after a light foreground exits',
+  { skip: win, timeout: 6000 }, async t => {
+    const f = fixture(t)
+    const stderr = await slowReader(t, f, 'echo ready >&2; (sleep 0.06; head -c 12582912 /dev/zero) & exit 23')
+    assert.match(stderr.toString(), /^ready\n/) // zsh can also report a denied nice(5) for background jobs.
+  })
+
+test('a noisy background writer cannot renew the close deadline under backpressure',
+  { skip: win, timeout: 6000 }, async t => {
+    const f = fixture(t)
+    // Overflow on stderr first so the throttled stdout only carries background data.
+    fs.writeFileSync(join(f.input.cwd, 'block'), Buffer.alloc(RECORD + 1))
+    const stderr = await slowReader(t, f, "trap '' HUP; cat block >&2; exec 2>/dev/null; cat block & exit 23")
+    assert.equal(stderr.length, RECORD + 1)
+  })
 
 test('without a workspace the runner uses the hook working directory', { skip: win }, t => {
   const f = fixture(t)

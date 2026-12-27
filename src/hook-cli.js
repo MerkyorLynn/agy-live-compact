@@ -76,7 +76,7 @@ function finishReads(root, id, input) {
   recordRead(root, id, key, !failed)
 }
 
-function handle(root, input) {
+function handle(root, input, wrapEnv = process.env) {
   const id = session(input.conversationId)
   const name = input.toolCall?.name
   const activate = () => save(join(root, 'active-session.json'), { conversationId: id })
@@ -93,7 +93,7 @@ function handle(root, input) {
       if (name !== 'run_command') return {}
       if (s.frozen) return {}
       if (active(root) !== id) activate()
-      return wrap(input, root)
+      return wrap(input, root, wrapEnv)
     }
     case 'PostToolUse':
       if (name !== 'run_command' && !isDirectRead(name)) return offloadExternal(root, id, input)

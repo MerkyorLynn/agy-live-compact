@@ -2,9 +2,10 @@
 
 ## [0.2.3] - 2026-12-27
 
-- Flush buffered stdout/stderr before forwarding SIGINT, SIGTERM or SIGHUP to a wrapped shell command, so partial output survives cancellation and timeouts instead of being dropped when the runner is stopped.
-- Skip Shadow Vault offloading for a wrapped command that received a forwarded termination signal, even when the child exits with status 0 after trapping it.
-- Add regression tests for signal-forwarded partial output and cancelled-command offloading.
+- Skip `PreToolUse` command wrapping for Antigravity plugin and auth CLIs (`gh` / `gh.cmd`, `gdrive`, `gdocs`, `gsheets`, `gslides`, `gmail`, `gcalendar`, `gcal`, `gworkspace`, `gws`, `agy`), `AGY_ACCOUNT=...` account-routed commands, and scripts invoked under `.gemini/config/plugins/` or `.gemini/plugins/` (including PowerShell `& "..."`, `cmd /c`, pipelines and chained commands), preventing host credential injection (`GH_TOKEN` / OAuth) and shim checks from breaking (#3, thanks @thomaswcy0116).
+- Add opt-in `AGY_LIVE_COMPACT_SKIP_COMMANDS` environment variable (names separated by commas, semicolons or whitespace) to bypass wrapping for additional CLIs without editing installed plugin files. Warm hooks version the local pipe (`v2`) and forward the caller's skip list per request.
+- Flush buffered stdout/stderr immediately (and stream subsequent output directly) before forwarding `SIGINT`, `SIGTERM`, or `SIGHUP` to a wrapped shell command, and skip Shadow Vault offloading for signal-terminated commands even if the child traps the signal and exits `0` (#4, thanks @Turroise).
+- Verify v0.2.2 installations from the release tag and subsequent benchmark README before upgrading. Preserve the bound data directory and roll back a failed directory swap.
 
 ## [0.2.2] - 2026-12-26
 
@@ -17,7 +18,7 @@
 ## [0.2.1] - 2026-12-24
 
 - Added cryptographic bundle verification for prior published `agy-live-compact` releases (`0.1.0`, `0.2.0`) so `npx agy-live-compact install` and `uninstall` upgrade or remove existing unmodified installations atomically in one command while continuing to reject tampered plugin files.
-- **v0.2.1 Paired Frontend + Backend Benchmark (`agy 1.6.4` · `gemini-helium-high`, 12 paired tasks / 24 runs / 402 checks)**: Passed **`401/402` checks (`99.75%`, `+1` vs Stock `400/402`; Backend `6/6` · `276/276` 100%)**, cutting total input by **`-57.66%`** (`55.73M → 23.59M`, saving `32.13M` tokens), uncached input by **`-48.34%`** (Backend **`-55.13%`**), mean step context by **`-57.90%`** (`160.6K → 67.6K`), and peak context by **`-29.97%`** (`404.1K → 283.0K`; heavy backend tasks `3-coldstore`/`5-restore`/`6-grid` dropped `76%–78%`), with **`265` archived outputs**, **`127` recalls**, **`0` native checkpoints**, and KV hit **`92.74%`** (Backend `93.65%`). Chart: [benchmark-agy-v021-fe-be.png](docs/benchmark-agy-v021-fe-be.png) *(Paper-aligned `arXiv:2612.27532` SWE + LongDS chart on `gemini-4-neon-xhigh` will be appended upon completion)*.
+- **v0.2.1 Paired Frontend + Backend Benchmark (`agy 1.6.4` · `gemini-helium-high`, 12 paired tasks / 24 runs / 402 checks)**: Passed **`401/402` checks (`99.75%`, `+1` vs Stock `400/402`; Backend `6/6` · `276/276` 100%)**, cutting total input by **`-57.66%`** (`55.73M → 23.59M`, saving `32.13M` tokens), uncached input by **`-48.34%`** (Backend **`-55.13%`**), mean step context by **`-57.90%`** (`160.6K → 67.6K`), and peak context by **`-29.97%`** (`404.1K → 283.0K`; heavy backend tasks `3-coldstore`/`5-restore`/`6-grid` dropped `76%–78%`), with **`265` archived outputs**, **`127` recalls**, **`0` native checkpoints**, and KV hit **`92.74%`** (Backend `93.65%`). Chart: [benchmark-agy-v021-fe-be.png](docs/benchmark-agy-v021-fe-be.png) · [Paper-aligned SWE + LongDS chart](docs/benchmark-agy-v021-paper-swe-longds.png).
 
 ## [0.2.0] - 2026-12-24
 

@@ -67,8 +67,8 @@ private data directory outside the plugin. Install with an explicit override
 to bind both hooks and MCP to it. Otherwise the host provides `PLUGIN_DATA`
 with `~/.gemini/antigravity/plugin_data/agy-live-compact` as fallback. If the host
 uses another directory, pass it to `stats` or `doctor` with `--data-dir` in a
-separate terminal. Repeat installs verify
-the existing tree. Modified files block replacement and removal. Uninstall preserves data.
+separate terminal. Run `install` again to upgrade an unmodified v0.2.2
+installation and keep its data directory. Modified files block replacement and removal. Uninstall preserves data.
 
 **Trust boundary** Enable only in trusted workspaces. Rewriting PreToolUse returns
 an explicit `decision: "allow"` and may change per-command approval behavior.
@@ -180,9 +180,20 @@ billing depend on the host.
 | AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | Threshold floor |
 | AGY_LIVE_COMPACT_WARN_TOKENS | dynamic | Warn once per compaction generation |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | Set to 0 to disable user-only offload badges |
+| AGY_LIVE_COMPACT_SKIP_COMMANDS | empty | Extra executable names separated by commas, semicolons or whitespace (e.g. `glab,linear`) |
 
-Daemons, trivial commands and oversized wrappers are skipped. Commands run in
-a non-login shell with `-c` (zsh on macOS, sh on other Unix systems). The runner buffers
+To preserve host authentication and plugin shims, `PreToolUse` leaves the entire
+command line unchanged if any stage invokes `gh` (including `gh.cmd`), `gdrive`,
+`gdocs`, `gsheets`, `gslides`, `gmail`, `gcalendar`, `gcal`, `gworkspace`, `gws` or `agy`.
+This also applies to `AGY_ACCOUNT` assignments and scripts invoked under
+`.gemini/config/plugins/` or `.gemini/plugins/`. Names match case-insensitively
+by basename, ignoring `.exe`, `.cmd`, `.bat`, `.ps1` and `.com`. Set the extra names
+in the host environment before starting Antigravity. The hook inspects literal
+commands, so it cannot resolve aliases or dynamically built names.
+
+Daemons, trivial commands and oversized wrappers are also skipped. Wrapped
+commands use Windows PowerShell on Windows and a non-login shell with `-c`
+on Unix (zsh on macOS, sh elsewhere). The runner buffers
 output and archives the merged bytes in pipe arrival order with SHA-256.
 Binary, over-8-MiB or unarchivable results pass through and remain subject to
 host truncation. The per-session LRU budget is 256 MiB. Evicted records expire.

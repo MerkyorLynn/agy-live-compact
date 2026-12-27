@@ -3,7 +3,9 @@
 # Only Bash provides the bounded FIFO read used by this optional path.
 if [ "$#" = 1 ] && [ "$1" = ./src/hook-cli.js ] && [ -n "$BASH_VERSION" ]; then
   root=${PLUGIN_DATA:-"$HOME/.gemini/antigravity/plugin_data/agy-live-compact"}
-  for lane in "$root"/.hook-v1-*; do
+  # v2 carries the caller's skip list. Never send new hooks to a pre-upgrade server.
+  skip=${AGY_LIVE_COMPACT_SKIP_COMMANDS//[[:space:]]/,}
+  for lane in "$root"/.hook-v2-*; do
     [ -d "$lane" ] && [ -O "$lane" ] && [ ! -L "$lane" ] || continue
     [ -p "$lane/in" ] && [ -p "$lane/out" ] || continue
     pid=${lane##*-}
@@ -13,19 +15,22 @@ if [ "$#" = 1 ] && [ "$1" = ./src/hook-cli.js ] && [ -n "$BASH_VERSION" ]; then
     payload=${payload%'
 '}
     # Reserve one lane exclusively. Keep overlong or multiline payloads local.
-    if [ "${#payload}" -lt 3000 ] && [ "${payload#*'
+    if [ "$((${#payload} + ${#skip}))" -lt 3000 ] && [ "${payload#*'
 '}" = "$payload" ]; then
       set -C
       if printf '' 2>/dev/null > "$lane/busy"; then
         set +C
         nonce=$$-$RANDOM
         reply=''
-        if printf '%s %s\n' "$nonce" "$payload" 1<>"$lane/in" &&
-           IFS= read -r -t 1 reply <>"$lane/out" &&
-           [ "${reply%% *}" = "$nonce" ]; then
+        if ! printf '%s %s %s\n' "$nonce" "$skip" "$payload" 1<>"$lane/in"; then
+          # The server never acquired this reservation.
+          /bin/rm -f "$lane/busy"
+          printf '{}\n'
+        elif IFS= read -r -t 1 reply <>"$lane/out" && [ "${reply%% *}" = "$nonce" ]; then
           printf 'done %s\n' "$nonce" 1<>"$lane/in"
           printf '%s\n' "${reply#* }"
         else
+          # Leave any unread reply and the lock to the server's bounded lease.
           printf '{}\n'
         fi
         exit 0
