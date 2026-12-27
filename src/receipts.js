@@ -17,7 +17,7 @@ function consume(root, id, call) {
   const item = json(file)
   if (item.conversationId !== id) return {}
   const expired = Date.now() - regular(file).mtimeMs > hour
-  fs.unlinkSync(file)
+  fs.rmSync(file)
   return expired || typeof item.cardText !== 'string' ? {} : { overwriteResult: item.cardText }
 }
 function cleanup(root) {
@@ -26,7 +26,7 @@ function cleanup(root) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue
     const file = join(dir, name)
     try {
-      if (Date.now() - regular(file).mtimeMs > hour) fs.unlinkSync(file)
+      if (Date.now() - regular(file).mtimeMs > hour) fs.rmSync(file)
     } catch { /* Concurrent delivery or unrelated file. */ }
   }
 }

@@ -1,7 +1,8 @@
 'use strict'
 // Adapted from Penro Loop v1.2.0 by Xiangjin Xie (Apache-2.0). See NOTICE.
 const DEFAULT_ACTIVE_WORK_HYSTERESIS = 2
-function resolvePreset(value = process.env.AGY_LIVE_COMPACT_PRESET ?? process.env.PENRO_PRESET ?? 'latest') {
+function resolvePreset(value, env = process.env) {
+  if (value === undefined) value = env.AGY_LIVE_COMPACT_PRESET || env.PENRO_PRESET || 'latest'
   if (value === 'vnext') return 'latest'
   if (['latest', 'paper-v1', 'experimental'].includes(value)) return value
   throw Error('Unknown preset. Choose latest, vnext, experimental or paper-v1.')

@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const { join } = require('node:path')
 const { randomBytes } = require('node:crypto')
-const { CAP, digest, directory, regular, atomic, readFile, session, update, sessions } = require('./storage')
+const { CAP, digest, directory, regular, atomic, readFile, session, update, sessions, logError } = require('./storage')
 const { observeRecall, registerOffload, worthOffloading } = require('./penro-policy')
 
 const RECORD = 8 * 1024 ** 2
@@ -43,11 +43,15 @@ function inventory(dir) {
 
 // Under the session writer lock. Metadata publishes the record only after
 // independently checking that the saved bytes match the original stream.
-function archive(root, id, target, body, details, cap = CAP, publish) {
+function archive(root, id, target, body, details, cap = CAP, publish, env) {
   if (body.length > RECORD || cap > CAP || !(cap > 0)) throw Error('Over budget')
   const dir = directory(folder(root, id))
   return update(root, id, s => {
-    if (s.disabled || s.frozen || (details.bodyTokens !== undefined && !worthOffloading(s, details))) return false
+    if (s.disabled || s.frozen) return false
+    // A wrapped command's settings may predate the latest hook. Evaluating
+    // another preset can mutate the estimator bank and outstanding trials.
+    // Use those settings only for this decision, never for the session write.
+    if (details.bodyTokens !== undefined && !worthOffloading(env ? structuredClone(s) : s, details, env)) return false
     if (details.sourceKey && s.recent.some(r => r.sourceKey === details.sourceKey)) return false
     const paths = files(dir, target)
     if (fs.existsSync(paths.meta) || fs.existsSync(paths.txt)) throw Error('Duplicate target')
@@ -113,8 +117,8 @@ function hit(root, id, records, reader = id) {
   const feedback = s => {
     for (const meta of matches) observeRecall(s, meta)
   }
-  // The vault owner controls eviction, but only the reader's turn advances
-  // when an exact pointer resolves across sessions. Never nest session locks.
+  // Settle the offload where it was registered. An explicit cross-session
+  // reader also gets turn-local feedback, without nesting session locks.
   update(root, id, s => {
     const now = new Date()
     for (const meta of matches) {
@@ -122,9 +126,13 @@ function hit(root, id, records, reader = id) {
       regular(path)
       fs.utimesSync(path, now, now)
     }
-    if (reader === id) feedback(s)
+    feedback(s)
   })
-  if (reader !== id) update(root, reader, feedback)
+  if (reader !== id) {
+    // The owner has committed. A busy reader must not turn a successful
+    // retrieval into an error or encourage a retry of the owner's update.
+    try { update(root, reader, feedback, undefined, 0) } catch (error) { logError(root, error) }
+  }
 }
 function list(root, id) {
   const dir = folder(root, id)

@@ -28,6 +28,10 @@ function normalizeModelId(model) {
   if (!bare || Object.hasOwn(MODEL_CATALOG, bare)) return bare;
   return bare.replace(SNAPSHOT_SUFFIX, '');
 }
+function modelIdentity(name) {
+  const id = typeof name === 'string' && normalizeModelId(name.trim())
+  if (id && id !== 'auto' && id !== 'unknown') return id
+}
 function resolveDefaultLambda(model) {
   const key = normalizeModelId(model);
   if (Object.hasOwn(MODEL_CATALOG, key) && MODEL_CATALOG[key].defaultLambda !== undefined) {
@@ -120,7 +124,13 @@ function measuredPreviewFloorBase(actualPreviewTokens, contentPreviewTokens) {
     : actualPreviewTokens;
 }
 
-/** [Exact Price Accounting] Optimal bash ingress offload threshold with exact carryFactor = rIn*cw/rC + carryCalls. */
+// The host appends a recall alongside the card. Rework already charges
+// its first input. Subsequent calls still carry the recalled slice in KV.
+function recallCost(rates, cacheWriteMultiplier, latestTokens, carryCalls, sliceTokens, preset) {
+  return computeReworkCost(rates, cacheWriteMultiplier, latestTokens, sliceTokens) +
+    (preset === 'paper-v1' ? 0 : Math.max(0, carryCalls) * sliceTokens);
+}
+
 function shouldOffloadMeasuredIngress(
   rates,
   cacheWriteMultiplier,
@@ -131,16 +141,19 @@ function shouldOffloadMeasuredIngress(
   qOffload,
   readHardCap,
   contentPreviewTokens,
+  preset = 'latest',
 ) {
   const D = totalTokens - actualPreviewTokens;
   if (D <= 0) return false;
   const floorBase = measuredPreviewFloorBase(actualPreviewTokens, contentPreviewTokens);
   if (totalTokens < 2 * floorBase) return false;
-  const kRt = computeReworkCost(
+  const kRt = recallCost(
     rates,
     cacheWriteMultiplier,
     latestTokens,
+    carryCalls,
     Math.min(totalTokens, readHardCap),
+    preset,
   );
   const rC = Math.max(1e-9, rates[1]);
   const carryFactor = (rates[0] * cacheWriteMultiplier) / rC + Math.max(0, carryCalls);
@@ -156,20 +169,24 @@ function computeBashIngressThreshold(
   qOffload = POLICY_PRIORS.INIT_OFFLOAD_ALPHA /
     (POLICY_PRIORS.INIT_OFFLOAD_ALPHA + POLICY_PRIORS.INIT_OFFLOAD_BETA),
   readHardCap = POLICY_PRIORS.DEFAULT_READ_HARD_CAP,
+  preset = 'latest',
 ) {
   const [rIn, rCached] = rates;
   const rC = Math.max(1e-9, rCached);
-  const kRt = computeReworkCost(
+  const kRt = recallCost(
     rates,
     cacheWriteMultiplier,
     latestTokens,
-    POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS,
+    carryCalls,
+    preset === 'paper-v1' ? POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS :
+      Math.min(POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS, readHardCap),
+    preset,
   );
   const carryFactor = (rIn * cacheWriteMultiplier) / rC + Math.max(0, carryCalls);
   const raw = previewTokens + (Math.max(0, Math.min(1, qOffload)) * kRt) / Math.max(1e-9, carryFactor);
   return Math.min(readHardCap, Math.max(2 * previewTokens, Math.round(raw)));
 }
 
-module.exports = { normalizeModelId, resolveDefaultLambda, resolvePriceRates, resolvePricingCliff,
+module.exports = { normalizeModelId, modelIdentity, resolveDefaultLambda, resolvePriceRates, resolvePricingCliff,
   computeFixedCompactionCost, computeReworkCost, measuredPreviewFloorBase,
   computeBashIngressThreshold, shouldOffloadMeasuredIngress }

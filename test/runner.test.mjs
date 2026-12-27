@@ -290,14 +290,33 @@ test('unwritable receipt keeps verbatim data and no phantom savings', { skip: wi
   assert.deepEqual(list(f.root, f.input.conversationId), [])
 })
 
+test('50-line mixed stdout stays inline at 17K while larger useful offloads still work', { skip: win }, t => {
+  const f = fixture(t)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  append(f.input, model(1, 17000, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const body = ('x'.repeat(108) + '\n').repeat(50)
+  fs.writeFileSync(join(f.input.cwd, 'sample'), body)
+  const command = 'cat sample; true'
+  assert.equal(execute(f, command).stdout, body)
+  assert.equal(f.state().archivedOutputs, 0)
+  assert.equal(f.state().retained, 1)
+  assert.equal(f.state().ceiling, 258000)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '1M'
+  fs.writeFileSync(join(f.input.cwd, 'sample'), body.repeat(10))
+  assert.match(execute(f, command).stdout, /shadow:ingress:/)
+  assert.equal(f.state().ceiling, 1000000)
+  assert.equal(f.state().archivedOutputs, 1)
+})
+
 test('diagnostic-heavy previews must save at least 250 tokens', { skip: win }, t => {
   const f = fixture(t)
   append(f.input, model(3, 10, 0))
   f.hook('PreInvocation', { invocationNum: 0 })
-  const data = ('ERROR ' + '验'.repeat(145) + '\n').repeat(12)
+  const data = ('ERROR ' + '验'.repeat(200) + '\n').repeat(12)
   assert.ok(Buffer.byteLength(data) / 4 > f.state().thresholdTokens)
   fs.writeFileSync(join(f.input.cwd, 'output'), data)
-  assert.equal(execute(f, 'cat output').stdout, data)
+  assert.equal(execute(f, 'cat output; true').stdout, data)
   assert.equal(f.state().retained, 1)
 })
 
@@ -375,6 +394,58 @@ test('disable between shell wrap and completion prevents publishing a card or re
   assert.match(execute(f, 'cat large').stdout, /\[shadow:ingress:/)
 })
 
+test('delayed retained and archived commands cannot roll back newer hook settings', { skip: win }, t => {
+  const f = fixture(t)
+  Object.assign(f.env, { AGY_LIVE_COMPACT_CEILING: '1M', AGY_LIVE_COMPACT_PRESET: 'experimental' })
+  const body = 'record\n'.repeat(3000)
+  fs.writeFileSync(join(f.input.cwd, 'large'), body)
+  const original = { ...f.env }
+  const wrap = cmd => {
+    const toolCall = tool(cmd, cmd)
+    return { toolCall, cmd: f.hook('PreToolUse', { toolCall }).overwrite.CommandLine }
+  }
+  const small = wrap('echo retained')
+  const large = wrap('cat large')
+  assert.equal(f.state().preset, 'experimental')
+  assert.equal(f.state().ceiling, 1000000)
+  Object.assign(f.env, { AGY_LIVE_COMPACT_CEILING: '258K', AGY_LIVE_COMPACT_PRESET: 'latest',
+    AGY_LIVE_COMPACT_MIN_TOKENS: '9000' })
+  f.hook('PreInvocation', { invocationNum: 1 })
+  const current = f.state()
+  assert.equal(current.preset, 'latest')
+  assert.equal(current.ceiling, 258000)
+  assert.equal(current.thresholdTokens, 9000)
+  function checkPolicy() {
+    const after = f.state()
+    for (const key of ['hookPolicy', 'ceiling', 'preset', 'thresholdTokens', 'checkpointWarnTokens']) {
+      assert.deepEqual(after[key], current[key], key)
+    }
+  }
+  for (const [wrapped, expected] of [[small, /^retained\n$/], [large, /shadow:ingress:/]]) {
+    const { cmd, toolCall } = wrapped
+    const result = run('/bin/sh', ['-c', cmd], { env: f.env })
+    assert.equal(result.status, 0)
+    assert.match(result.stdout, expected)
+    checkPolicy()
+    const receipt = join(f.root, 'staging', digest(toolCall.id) + '.json')
+    assert.equal(fs.existsSync(receipt), wrapped === large)
+    const post = () => {
+      const input = JSON.stringify({ ...f.input, hookEventName: 'PostToolUse', toolCall })
+      const p = run(node, ['src/hook-cli.js'], { env: original, input })
+      assert.equal(p.status, 0, p.stderr)
+      return JSON.parse(p.stdout)
+    }
+    assert.deepEqual(post(), wrapped === large ? { overwriteResult: result.stdout } : {})
+    assert.equal(fs.existsSync(receipt), false)
+    assert.deepEqual(post(), {})
+    checkPolicy()
+  }
+  const after = f.state()
+  assert.equal(after.archivedOutputs, 1)
+  assert.equal(after.retained, 1)
+  assert.equal(after.pendingOffloads[0].registeredAt, undefined)
+})
+
 test('shell re-evaluates context pressure at completion when the prompt grew after wrapping', { skip: win }, t => {
   const f = fixture(t)
   fs.writeFileSync(join(f.input.cwd, 'text'), 'x'.repeat(8000))
@@ -419,4 +490,26 @@ test('freeze after wrapping blocks new publication while preserving stdout', { s
   assert.equal(run('/bin/sh', ['-c', wrapped], { env: f.env }).stdout, data)
   assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
   assert.equal(f.state().archivedOutputs, 0)
+})
+
+test('wrapped commands honor the caller policy across a different runner environment and stale occupancy', { skip: win }, t => {
+  const f = fixture(t)
+  const body = ('x'.repeat(108) + '\n').repeat(50)
+  fs.writeFileSync(join(f.input.cwd, 'small'), body)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  append(f.input, model(1, 256000, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const invoke = () => {
+    const wrapped = f.hook('PreToolUse', { toolCall: tool('cat small; true') }).overwrite.CommandLine
+    return run('/bin/sh', ['-c', wrapped], { env: { ...f.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: '1M',
+      AGY_LIVE_COMPACT_MIN_TOKENS: '9000', AGY_LIVE_COMPACT_PRESET: 'paper-v1' } }).stdout
+  }
+  assert.match(invoke(), /shadow:ingress:/)
+  assert.equal(f.state().ceiling, 258000)
+  append(f.input, { type: 'CHECKPOINT', step_index: 2 })
+  f.hook('PreInvocation', { invocationNum: 1 })
+  assert.equal(invoke(), body)
+  assert.equal(f.state().archivedOutputs, 1)
+  assert.equal(f.state().occupancyValid, false)
+  assert.equal(f.state().preset, 'latest')
 })

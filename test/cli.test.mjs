@@ -75,13 +75,15 @@ test('GUI launcher resolves newest NVM Node on a minimal PATH', { skip: win }, t
   assert.ok(Number(p.stdout.split('.')[0]) >= 22)
 })
 
-test('pack dry run contains only runtime files and package documentation', () => {
+test('pack dry run contains only runtime files and package documentation', t => {
   const pkg = json('package.json')
   assert.deepEqual(pkg.dependencies || {}, {})
-  const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win })
+  const { base, env } = fixture(t)
+  env.npm_config_cache = join(base, 'npm-cache')
+  const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win, env })
   assert.equal(p.status, 0, p.stderr)
   const [pack] = JSON.parse(p.stdout)
-  assert.equal(pack.id, 'agy-live-compact@0.2.3')
+  assert.equal(pack.id, 'agy-live-compact@0.2.4')
   assert.equal(json('plugin.json').version, pkg.version)
   assert.equal(fs.readFileSync('NOTICE', 'utf8').split('\n')[0], pkg.name + ' ' + pkg.version)
   for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md']) {
@@ -93,6 +95,21 @@ test('pack dry run contains only runtime files and package documentation', () =>
   assert.equal(lock.version, pkg.version)
   assert.equal(lock.packages[''].version, pkg.version)
   assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'CHANGELOG.md', 'README.en.md'].sort())
+})
+
+test('v0.2.4 documentation, plugin, package and generated dashboard stay synchronized', () => {
+  const version = '0.2.4'
+  for (const file of ['package.json', 'package-lock.json', 'plugin.json']) {
+    assert.equal(json(file).version, version)
+  }
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = fs.readFileSync(file, 'utf8')
+    assert.match(text, /^## (?:Install|安装与检查) v0\.2\.4$/m)
+    assert.doesNotMatch(text, /(?:\/(?:Users|home|private|tmp)\/|\b[A-Z]:[\\/]|~\/|file:\/\/|\.gemini\/)/i)
+    assert.match(text, /100,000/)
+  }
+  assert.match(fs.readFileSync('CHANGELOG.md', 'utf8'), /^# Changelog\s+## \[0\.2\.4\]/)
+  assert.match(fs.readFileSync('src/ui/dashboard.html', 'utf8'), /"0\.2\.4"/)
 })
 
 test('session CLI presets, aliases and freeze survive fresh processes and keep config untouched', t => {
@@ -138,13 +155,14 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
   const res = cli('install')
   assert.equal(res.changed, true)
   assert.equal(res.upgraded, true)
-  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.3')
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.4')
   assert.equal(json(join(plugin, 'mcp_config.json')).mcpServers['live-compact'].args.at(-1), data)
   assert.ok(cli('doctor').ok)
   assert.equal(invoke('doctor').status, 0)
 })
 
-for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c']) {
+for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c',
+  'v0.2.3', 'f16baf92db9546bf3e922677044d2de4f88961f8']) {
   test('verified upgrade from ' + revision + ' rejects changes and preserves the vault', t => {
     const { plugin, cli, invoke, root } = setup(t)
     const tagged = run('git', ['rev-parse', '--verify', revision + '^{commit}'])
@@ -188,7 +206,7 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
       assert.deepEqual(fs.readdirSync(join(plugin, '..')), ['agy-live-compact'])
     }
     assert.equal(cli('install').upgraded, true)
-    assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.3')
+    assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.4')
     assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
     assert.deepEqual(json(join(plugin, 'hooks.json')), hooks)
     assert.equal(fs.readFileSync(join(data, 'keep'), 'utf8'), 'unchanged')
@@ -196,3 +214,44 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
     assert.ok(cli('doctor').ok)
   })
 }
+
+test('ambiguous CLI controls require a binding while inspection remains available', t => {
+  const { cli, invoke, env } = setup(t)
+  for (const conversationId of ['A', 'B']) {
+    const input = JSON.stringify({ hookEventName: 'PreInvocation', invocationNum: 0, conversationId })
+    assert.equal(run(node, ['src/hook-cli.js'], { env, input }).status, 0)
+  }
+  assert.equal(cli('preset').conversationId, 'B')
+  for (const args of [['freeze'], ['unfreeze'], ['preset', 'experimental']]) {
+    const p = invoke(...args)
+    assert.equal(p.status, 1)
+    assert.match(p.stderr, /conversationId/)
+  }
+  env.ANTIGRAVITY_CONVERSATION_ID = 'A'
+  assert.equal(cli('freeze').frozen, true)
+  env.ANTIGRAVITY_CONVERSATION_ID = 'B'
+  assert.equal(cli('preset').frozen, false)
+})
+
+test('session disable and enable remain credited to v0.2.2 only', () => {
+  const log = fs.readFileSync('CHANGELOG.md', 'utf8')
+  const sections = log.split(/^## /m).filter(section => /disable and enable/i.test(section))
+  assert.equal(sections.length, 1)
+  assert.match(sections[0], /^\[0\.2\.2\]/)
+})
+
+test('both upgrade guides describe preset provenance and retain the five public PNG embeds', () => {
+  for (const file of ['README.md', 'README.en.md']) {
+    const text = fs.readFileSync(file, 'utf8')
+    assert.match(text, /v0\.2\.3.*v0\.2\.4/)
+    assert.match(text, /presetSource: "session"/)
+    assert.match(text, /presetSource: "environment"/)
+    assert.deepEqual(text.match(/docs\/[\w-]+\.png/g), [
+      'docs/penro-v120-parity-matrix.png',
+      'docs/benchmark-agy-v021-fe-be.png',
+      'docs/benchmark-agy-v022-paper-1m-275k.png',
+      'docs/benchmark-agy-v022-paper-1m.png',
+      'docs/benchmark-agy-v021-paper-swe-longds.png'
+    ])
+  }
+})

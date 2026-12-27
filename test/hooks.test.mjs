@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
-import { fixture, run, node, tool, append, model, win } from './support.mjs'
+import { fixture, resetPolicyEnv, run, node, tool, append, model, win } from './support.mjs'
 import { layout } from '../src/manager.js'
 import { context } from '../src/context.js'
 import { telemetry, TAIL } from '../src/telemetry.js'
@@ -13,6 +13,8 @@ import { handle } from '../src/hook-cli.js'
 import { wrap, shouldSkipWrap } from '../src/shell-runner.js'
 import { failedCalls, readTargets, fileTargets } from '../src/penro-read-targets.js'
 import { get } from '../src/shadow.js'
+
+test.beforeEach(resetPolicyEnv)
 
 test('root manifest, flat vs grouped hooks and Windows layout', () => {
   const unix = layout('darwin')
@@ -488,10 +490,10 @@ test('watermark once per generation, checkpoint bridge once even mid-turn', t =>
   hook('SessionStart')
   const invoke = invocationNum => hook('PreInvocation', { invocationNum })
   append(input, model(9015))
-  assert.deepEqual(invoke(1), {})
-  const first = invoke(0).injectSteps[0].systemMessage
+  const first = invoke(1).injectSteps[0].systemMessage
   assert.match(first.systemMessage, /live_compact_notice/)
   assert.match(first.metadata.user_markdown, /98.3%/)
+  assert.deepEqual(invoke(2), {})
   assert.deepEqual(invoke(0), {})
   context(root, input.conversationId, { action: 'checkpoint', summary: 'done </penro_directory>',
     decisions: ['Keep logs'], files: ['a.js'], next: ['Test'] })
@@ -503,6 +505,68 @@ test('watermark once per generation, checkpoint bridge once even mid-turn', t =>
   assert.equal(state().lastCheckpointStep, 9041)
   append(input, model(9042))
   assert.match(JSON.stringify(invoke(0)), /live_compact_notice/)
+})
+
+test('258K host warns once mid-turn, re-arms after a native checkpoint and keeps badges turn-only', t => {
+  const { root, input, env, hook, state } = fixture(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  const invoke = invocationNum => hook('PreInvocation', { invocationNum })
+  append(input, model(1, 245999, 0))
+  assert.deepEqual(invoke(0), {})
+  assert.equal(state().ceiling, 258000)
+  assert.equal(state().checkpointWarnTokens, 246000)
+  update(root, input.conversationId, s => s.archivedOutputs++)
+  assert.deepEqual(invoke(40), {})
+  append(input, model(41, 6000, 240000))
+  assert.deepEqual(invoke(-1), {})
+  const notice = invoke(41).injectSteps[0].systemMessage
+  assert.match(notice.systemMessage, /live_compact_notice/)
+  assert.ok(notice.systemMessage.includes(input.conversationId))
+  assert.doesNotMatch(notice.metadata.user_markdown, /archived/)
+  assert.equal(state().warnedAt, -1)
+  assert.deepEqual(invoke(42), {})
+  assert.match(invoke(0).injectSteps[0].systemMessage.metadata.user_markdown, /1 archived/)
+  append(input, model(43, 257000, 0))
+  assert.deepEqual(invoke(43), {})
+  append(input, { type: 'CHECKPOINT', step_index: 44 })
+  assert.deepEqual(invoke(44), {})
+  assert.equal(state().observedCeiling, 257000)
+  assert.equal(state().ceiling, 258000)
+  assert.equal(state().warnedAt, undefined)
+  assert.deepEqual(invoke(45), {})
+  append(input, model(46, 246000, 0))
+  assert.match(JSON.stringify(invoke(46)), /live_compact_notice/)
+  assert.equal(state().warnedAt, 44)
+  assert.deepEqual(invoke(47), {})
+  assert.equal(state().compactions, 1)
+})
+
+test('calibration uses the prior prompt across hook processes and follows later window changes', t => {
+  const { root, input, env, hook, state } = fixture(t)
+  const invoke = n => hook('PreInvocation', { invocationNum: n })
+  const checkpoint = step_index => ({ type: 'CHECKPOINT', step_index })
+  append(input, model(1, 31999, 0))
+  invoke(0)
+  append(input, checkpoint(2), model(3, 8000, 250000))
+  invoke(1)
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+  append(input, checkpoint(4), model(5, 17000, 0))
+  invoke(2)
+  assert.equal(state().promptTokens, 17000)
+  assert.equal(state().observedCeiling, 258000)
+  assert.equal(context(root, input.conversationId, { action: 'stats' }).ceiling, 258000)
+  env.AGY_LIVE_COMPACT_CEILING = '1M'
+  append(input, model(6, 785000, 0))
+  assert.deepEqual(invoke(3), {})
+  assert.equal(state().ceiling, 1000000)
+  append(input, checkpoint(7), model(8, 45000, 0))
+  invoke(4)
+  assert.equal(state().observedCeiling, 785000)
+  delete env.AGY_LIVE_COMPACT_CEILING
+  invoke(5)
+  assert.equal(state().ceiling, 785000)
+  assert.equal(state().compactions, 3)
 })
 
 test('badge is one user-only step per turn, honors opt-out and warning override', t => {
@@ -551,8 +615,8 @@ test('exact cards, model aliases, cliffs, threshold and measured preview cost', 
   assert.throws(() => resolvePriceRates('unknown', [1, 0, 6]))
   const names = ['gemini-4-carbon-high', 'gemini-4-neon', 'gemini-4-hydrogen', 'claude-x', 'gpt-x']
   assert.deepEqual(names.map(latestModel => economics({ latestModel, promptTokens: 200000 }).thresholdTokens),
-    [1858, 1788, 1823, 1806, 2097])
-  assert.equal(economics().thresholdTokens, 1300)
+    [1908, 1838, 1873, 1856, 2164])
+  assert.equal(economics().thresholdTokens, 1750)
   assert.equal(economics({ promptTokens: 9000000 }).thresholdTokens, 12000)
   const cost = savedTokens => worthOffloading({}, { tokens: 2000, savedTokens, bodyTokens: 150 })
   assert.equal(cost(249), false)
@@ -750,6 +814,28 @@ test('read observations survive a writer interruption, are folded once and stay 
   assert.ok(!JSON.stringify(context(f.root, id, { action: 'stats' })).includes('pendingReads'))
 })
 
+test('delayed external MCP uses request economics without replacing the active policy', t => {
+  const f = fixture(t)
+  const old = { ...f.env, AGY_LIVE_COMPACT_CEILING: '1M', AGY_LIVE_COMPACT_PRESET: 'experimental' }
+  Object.assign(f.env, { AGY_CLI_AUTO_COMPACT_OVERRIDE: '258K', AGY_LIVE_COMPACT_MIN_TOKENS: '9000',
+    AGY_LIVE_COMPACT_PRESET: 'latest' })
+  f.hook('SessionStart')
+  const prior = f.state()
+  const input = { ...f.input, hookEventName: 'PostToolUse', stepIdx: 3, toolCall: { name: 'mcp_lookup', id: 'one' } }
+  fs.writeFileSync(join(f.base, 'transcript_full.jsonl'), JSON.stringify({
+    type: 'MCP_TOOL', step_index: 3, tool_call_id: 'one', result: 'x'.repeat(20000) }))
+  assert.deepEqual(handle(f.root, input, f.env), {})
+  assert.match(handle(f.root, input, old).overwriteResult, /shadow:ingress:/)
+  assert.equal(f.state().archivedOutputs, 1)
+  assert.equal(f.state().pendingOffloads[0].registeredAt, undefined)
+  for (const name of ['PostToolUse', 'Stop']) {
+    handle(f.root, { ...input, hookEventName: name, toolCall: { name: 'view_file', id: 'v' } }, old)
+    for (const key of ['hookPolicy', 'preset', 'thresholdTokens', 'ceiling', 'checkpointWarnTokens']) {
+      assert.deepEqual(f.state()[key], prior[key], key)
+    }
+  }
+})
+
 test('external MCP honors physical pressure, preset, session disable and duplicate protection', t => {
   const f = fixture(t)
   const id = f.input.conversationId
@@ -833,4 +919,344 @@ test('native catalog views and failed archive reads never earn miss or reuse cre
   pair(target + '#L2-L5', { exitCode: 0 })
   assert.equal(f.state().estimators.archiveMisses, 1)
   assert.equal(f.state().recallHits, 1)
+})
+
+test('only the newest pre-checkpoint model calibrates its own generation and model', t => {
+  const { input, hook, state } = fixture(t)
+  // Without an explicit host, a new transcript model really is a switch.
+  const invoke = () => hook('PreInvocation', { invocationNum: 1, modelName: 'auto' })
+  const cp = step_index => ({ type: 'CHECKPOINT', step_index })
+  append(input, model(1, 180000, 0))
+  invoke()
+  append(input, model(2, 40000, 0), cp(3), model(4, 12000, 0))
+  invoke()
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+  append(input, model(5, 8000, 100000), cp(6), model(7, 12000, 0))
+  const sample = telemetry(input.transcriptPath)
+  assert.equal(sample.preCheckpointPromptTokens, 108000)
+  assert.equal(sample.preCheckpointModel, input.modelName)
+  invoke()
+  assert.equal(state().observedCeilingStep, 6)
+  assert.equal(state().observedCeilingModel, input.modelName)
+  assert.equal(state().ceiling, 108000)
+  append(input, model(8, 280000, 0))
+  invoke()
+  assert.equal(state().ceiling, 450000)
+  assert.equal(state().observedCeiling, undefined)
+  append(input, cp(9), model(10, 4000, 0))
+  invoke()
+  assert.equal(state().ceiling, 280000)
+  append(input, { ...model(11, 5000, 0), model: 'other-model' })
+  invoke()
+  assert.equal(state().latestModel, 'other-model')
+  assert.equal(state().ceiling, 450000)
+  assert.equal(state().observedCeilingModel, undefined)
+  append(input, model(12, 258000, 0), cp(13), cp(14), model(15, 5000, 0))
+  invoke()
+  assert.equal(state().observedCeiling, undefined)
+  append(input, model(16, 258000, 0), cp(17), model(18, 280000, 0))
+  invoke()
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+  append(input, cp(19), model(20, 4000, 0))
+  invoke()
+  assert.equal(state().ceiling, 280000)
+  hook('PreInvocation', { invocationNum: 2, modelName: 'new-host-model' })
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().latestModel, 'new-host-model')
+  assert.equal(state().ceiling, 450000)
+})
+
+test('a 1M plugin ceiling still warns at 255K on a 258K host', t => {
+  const { input, env, hook, state } = fixture(t)
+  env.AGY_LIVE_COMPACT_CEILING = '1M'
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  append(input, model(1, 255000, 0))
+  assert.match(JSON.stringify(hook('PreInvocation', { invocationNum: 1 })), /live_compact_notice/)
+  assert.equal(state().checkpointWarnTokens, 246000)
+  assert.equal(state().ceiling, 1000000)
+})
+
+test('an incompatible warning override still fires on a single step crossing below 258K', t => {
+  const { input, env, hook, state } = fixture(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  env.AGY_LIVE_COMPACT_WARN_TOKENS = '438000'
+  append(input, model(1, 180000, 0))
+  assert.deepEqual(hook('PreInvocation', { invocationNum: 0 }), {})
+  assert.equal(state().checkpointWarnTokens, 246000)
+  append(input, model(2, 255000, 0))
+  const notice = hook('PreInvocation', { invocationNum: 1 }).injectSteps[0].systemMessage.systemMessage
+  assert.match(notice, /live_compact_notice/)
+  assert.ok(notice.includes('conversationId: "' + input.conversationId + '"'))
+  assert.equal(state().checkpointWarnTokens, 234000)
+  assert.deepEqual(hook('PreInvocation', { invocationNum: 2 }), {})
+})
+
+test('post-checkpoint stale 256K sample cannot force a 1363-token external result into the vault', t => {
+  const f = fixture(t)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  append(f.input, model(1, 256000, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  append(f.input, { type: 'CHECKPOINT', step_index: 2 })
+  f.hook('PreInvocation', { invocationNum: 1 })
+  const stale = f.state()
+  assert.equal(stale.promptTokens, 256000)
+  assert.equal(stale.occupancyValid, false)
+  assert.equal(stale.thresholdTokens, 1750)
+  const result = ('x'.repeat(108) + '\n').repeat(50)
+  const post = stepIdx => {
+    fs.writeFileSync(join(f.base, 'transcript_full.jsonl'), JSON.stringify({
+      type: 'MCP_TOOL', step_index: stepIdx, tool_call_id: 'lookup', result }))
+    return f.hook('PostToolUse', { stepIdx, toolCall: { name: 'mcp_data_lookup', id: 'lookup' } })
+  }
+  assert.deepEqual(post(3), {})
+  assert.equal(f.state().archivedOutputs, 0)
+  append(f.input, model(4, 256000, 0))
+  f.hook('PreInvocation', { invocationNum: 2 })
+  assert.equal(f.state().occupancyValid, true)
+  assert.match(post(5).overwriteResult, /shadow:ingress:/)
+})
+
+test('a confirmed host switch wins over trailing usage and checkpoints from the previous model', t => {
+  const { input, hook, state } = fixture(t)
+  const invoke = modelName => hook('PreInvocation', { invocationNum: 1, modelName })
+  append(input, model(1, 108000, 0), { type: 'CHECKPOINT', step_index: 2 }, model(3, 8000, 0))
+  invoke(input.modelName)
+  for (const name of ['auto', 'unknown']) {
+    invoke(name)
+    assert.equal(state().hookModelName, input.modelName)
+    assert.equal(state().ceiling, 108000)
+  }
+  append(input, model(4, 107000, 0))
+  invoke('model-B')
+  assert.equal(state().latestModel, 'model-B')
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+  append(input, { type: 'CHECKPOINT', step_index: 5 }, model(6, 8000, 0))
+  invoke('model-B')
+  assert.equal(state().latestModel, 'model-B')
+  assert.equal(state().ceiling, 450000)
+  append(input, { ...model(7, 150000, 0), model: 'model-B' }, { type: 'CHECKPOINT', step_index: 8 })
+  invoke('model-B')
+  assert.equal(state().ceiling, 150000)
+})
+
+function modelSwitch(t) {
+  const f = fixture(t)
+  const usage = (step, name, tokens) => ({ ...model(step, tokens, 0), model: name })
+  const cp = step_index => ({ type: 'CHECKPOINT', step_index })
+  const invoke = (modelName, ...rows) => {
+    append(f.input, ...rows)
+    return f.hook('PreInvocation', { invocationNum: 1, modelName })
+  }
+  return { ...f, usage, cp, invoke }
+}
+
+test('auto learns A, then explicit B rejects A usage on both sides of a checkpoint', t => {
+  const { invoke, usage, cp, state } = modelSwitch(t)
+  invoke('auto', usage(1, 'A', 108000), cp(2), usage(3, 'A', 8000))
+  assert.equal(state().latestModel, 'A')
+  assert.equal(state().observedCeiling, 108000)
+  assert.deepEqual(invoke('B', usage(4, 'A', 107000), cp(5), usage(6, 'A', 256000)), {})
+  assert.equal(state().modelSwitchStep, 3)
+  assert.equal(state().hookModelName, 'B')
+  assert.equal(state().latestModel, 'B')
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().occupancyValid, false)
+  assert.equal(state().modelStep, 3)
+})
+
+test('an already inconsistent host B snapshot cannot reuse the last A occupancy', t => {
+  const { invoke, usage, cp, state, root, input, env } = modelSwitch(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '1M'
+  invoke('A', usage(1, 'A', 300000), cp(2), usage(3, 'A', 256000))
+  update(root, input.conversationId, s => { s.hookModelName = 'B' })
+  assert.equal(state().observedCeiling, 300000)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  assert.deepEqual(invoke('B'), {})
+  assert.equal(state().latestModel, 'B')
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().occupancyValid, false)
+  assert.equal(state().warnedAt, undefined)
+})
+
+test('provider, case, snapshot and window aliases share identity across a host switch', t => {
+  const { invoke, usage, cp, state } = modelSwitch(t)
+  invoke(' Vendor/GPT-5.4[1M] ', usage(1, 'gpt-5.4-2026-12-01', 140000), cp(2), usage(3, 'gpt-5.4', 8000))
+  invoke('gpt-5.4')
+  assert.equal(state().observedCeiling, 140000)
+  assert.equal(state().occupancyValid, true)
+  const host = 'google/Gemini-2.5-Pro'
+  invoke(host, usage(4, 'vendor/GPT-5.4-20261201[1M]', 107000), cp(5), usage(6, 'GPT-5.4', 250000))
+  assert.equal(state().latestModel, host)
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().occupancyValid, false)
+  invoke(host, usage(7, 'gemini-2.5-pro', 150000), cp(8), usage(9, 'Gemini-2.5-Pro[1m]', 9000))
+  assert.equal(state().observedCeiling, 150000)
+  assert.equal(state().promptTokens, 9000)
+  assert.equal(state().occupancyValid, true)
+})
+
+test('A to B to C rejects both earlier hosts and pre-switch C history', t => {
+  const { invoke, usage, cp, state } = modelSwitch(t)
+  invoke('A', usage(1, 'A', 120000), cp(2))
+  invoke('B', usage(3, 'B', 150000), cp(4), usage(5, 'C', 250000))
+  assert.equal(state().observedCeiling, 150000)
+  invoke('C')
+  assert.equal(state().occupancyValid, false)
+  assert.equal(state().modelSwitchStep, 5)
+  assert.equal(state().observedCeiling, undefined)
+  invoke('C', usage(6, 'A', 107000), cp(7), usage(8, 'B', 256000))
+  assert.equal(state().latestModel, 'C')
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().occupancyValid, false)
+  invoke('unknown', usage(9, 'C', 17000), usage(10, 'A', 200000))
+  assert.equal(state().promptTokens, 17000)
+  assert.equal(state().modelStep, 9)
+})
+
+test('only a verified B peak can contradict the 150K B calibration', t => {
+  const { invoke, usage, cp, state } = modelSwitch(t)
+  invoke('A', usage(1, 'A', 110000), cp(2))
+  invoke('B', usage(3, 'B', 150000), cp(4), usage(5, 'B', 10000))
+  assert.equal(state().observedCeiling, 150000)
+  invoke('B', usage(6, 'A', 300000), usage(7, 'B', 18000), usage(8, 'A', 200000))
+  assert.equal(state().promptTokens, 18000)
+  assert.equal(state().observedCeiling, 150000)
+  invoke('B', usage(9, 'B', 150001), usage(10, 'B', 19000))
+  assert.equal(state().observedCeiling, undefined)
+})
+
+test('anonymous 256K usage during A to B cannot take the warning from the real B crossing', t => {
+  const { invoke, usage, cp, state, input, env } = modelSwitch(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  invoke('A', usage(1, 'A', 120000))
+  assert.deepEqual(invoke('B', usage(2, undefined, 256000)), {})
+  const sample = telemetry(input.transcriptPath, 'B')
+  assert.equal(sample.latestModel, 'B')
+  assert.equal(sample.usageModel, undefined)
+  assert.equal(state().latestModel, 'B')
+  assert.equal(state().occupancyValid, false)
+  assert.equal(state().warnedAt, undefined)
+  assert.deepEqual(invoke('B', usage(3, 'B', 180000)), {})
+  assert.equal(telemetry(input.transcriptPath, 'B').usageModel, 'B')
+  assert.equal(state().occupancyValid, true)
+  assert.match(JSON.stringify(invoke('B', usage(4, 'B', 256000))), /live_compact_notice/)
+  assert.deepEqual(invoke('B'), {})
+  invoke('B', usage(5, undefined, 256000), cp(6))
+  assert.equal(state().observedCeiling, undefined)
+})
+
+test('automatic selection waits for verified usage after a checkpoint before warning', t => {
+  const { invoke, usage, cp, state, env } = modelSwitch(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  assert.deepEqual(invoke('auto', usage(1, 'A', 120000)), {})
+  assert.equal(state().latestModel, 'A')
+  assert.deepEqual(invoke(undefined, cp(2)), {})
+  assert.equal(state().occupancyValid, false)
+  for (const [step, name] of [[3, undefined], [4, '   '], [5, 'unknown'], [6, 'auto']]) {
+    assert.deepEqual(invoke(undefined, usage(step, name, 256000)), {})
+    const s = state()
+    assert.equal(s.occupancyValid, false)
+    assert.equal(s.warnedAt, undefined)
+    assert.equal(s.modelStep, 1)
+    assert.equal(s.observedCeiling, 120000)
+  }
+  assert.match(JSON.stringify(invoke('auto', usage(7, 'B', 256000))), /live_compact_notice/)
+  assert.equal(state().occupancyValid, true)
+  assert.equal(state().latestModel, 'B')
+  assert.equal(state().warnedAt, 2)
+  assert.deepEqual(invoke('auto'), {})
+})
+
+test('anonymous tail cannot hide a verified peak or become an automatic selection', t => {
+  const { invoke, usage, cp, state, input } = modelSwitch(t)
+  invoke('auto', usage(1, 'B', 150000), cp(2), usage(3, 'B', 11000))
+  assert.equal(state().observedCeiling, 150000)
+  invoke('auto', usage(4, 'A', 300000), usage(5, undefined, 300000), usage(6, 'B', 12000))
+  assert.equal(state().observedCeiling, 150000)
+  invoke('auto', usage(7, 'vendor/B', 150001), usage(8, undefined, 15000))
+  const sample = telemetry(input.transcriptPath, undefined, 6)
+  assert.equal(sample.usageModel, 'vendor/B')
+  assert.equal(sample.maxPromptTokensObserved, 150001)
+  assert.equal(state().modelStep, 7)
+  assert.equal(state().observedCeiling, undefined)
+})
+
+test('policy rejects unverified occupancy and peaks independently of transcript filtering', () => {
+  for (const usageModel of [undefined, 'unknown', 'A']) {
+    const s = { latestModel: 'B', lastCheckpointStep: 2, occupancyValid: false,
+      observedCeiling: 150000, observedCeilingStep: 2, observedCeilingModel: 'B' }
+    observeInvocation(s, { usageModel, modelStep: 3, promptTokens: 256000, maxPromptTokensObserved: 260000 },
+      false, false)
+    assert.equal(s.occupancyValid, false)
+    assert.equal(s.observedCeiling, 150000)
+  }
+})
+
+test('invalid or missing final MODEL usage disqualifies the immediate checkpoint sample', t => {
+  const { input, hook, state } = fixture(t)
+  let step = 0
+  for (const usage of [{ input_tokens: -1 }, {}, { input_tokens: 120000, cache_read_tokens: 'invalid' }]) {
+    append(input, model(++step, 255000, 0), { source: 'MODEL', step_index: ++step, model: input.modelName, ...usage },
+      { type: 'CHECKPOINT', step_index: ++step })
+    assert.equal(telemetry(input.transcriptPath).preCheckpointPromptTokens, undefined)
+    hook('PreInvocation', { invocationNum: 1 })
+    assert.equal(state().observedCeiling, undefined)
+    assert.equal(state().ceiling, 450000)
+  }
+})
+
+test('intermediate usage above calibration counts even if the final visible prompt is small', t => {
+  const { input, hook, state } = fixture(t)
+  append(input, model(1, 108000, 0), { type: 'CHECKPOINT', step_index: 2 }, model(3, 8000, 0))
+  hook('PreInvocation', { invocationNum: 1 })
+  assert.equal(state().ceiling, 108000)
+  append(input, model(4, 20000, 100000), model(5, 10000, 0))
+  assert.equal(telemetry(input.transcriptPath, input.modelName, 3).maxPromptTokensObserved, 120000)
+  assert.equal(telemetry(input.transcriptPath, input.modelName, 4).maxPromptTokensObserved, 10000)
+  hook('PreInvocation', { invocationNum: 2 })
+  assert.equal(state().promptTokens, 10000)
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+})
+
+test('anonymous historical usage never inherits the current host identity', t => {
+  const { input, hook, state } = fixture(t)
+  append(input, { ...model(1, 255000, 0), model: undefined }, { type: 'CHECKPOINT', step_index: 2 },
+    model(3, 10000, 0))
+  const sample = telemetry(input.transcriptPath, input.modelName)
+  assert.equal(sample.preCheckpointModel, undefined)
+  assert.equal(sample.preCheckpointPromptTokens, 255000)
+  hook('PreInvocation', { invocationNum: 1 })
+  assert.equal(state().observedCeiling, undefined)
+  assert.equal(state().ceiling, 450000)
+})
+
+test('an unobserved transcript gap suspends pressure until new MODEL usage arrives', t => {
+  const { input, env, hook, state } = fixture(t)
+  env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '258K'
+  const invoke = () => hook('PreInvocation', { invocationNum: 1 })
+  const pressure = () => worthOffloading(state(), { tokens: 1363, savedTokens: 1000, bodyTokens: 200 })
+  append(input, model(1, 256000, 0))
+  invoke()
+  assert.equal(pressure(), true)
+  const previous = state().transcriptOffset
+  append(input, { type: 'CHECKPOINT', step_index: 2 },
+    { source: 'USER', step_index: 3, text: 'x'.repeat(TAIL + 1024) })
+  const sample = telemetry(input.transcriptPath)
+  assert.ok(sample.tailStart > previous)
+  assert.equal(sample.lastCheckpointStep, undefined)
+  assert.equal(sample.transcriptOffset - sample.tailStart, TAIL)
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(invoke(), {})
+    assert.equal(state().promptTokens, 256000)
+    assert.equal(state().occupancyValid, false)
+    assert.equal(pressure(), false)
+  }
+  append(input, model(4, 256000, 0))
+  invoke()
+  assert.equal(state().occupancyValid, true)
+  assert.equal(pressure(), true)
 })

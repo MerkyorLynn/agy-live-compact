@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const { join, resolve, dirname, relative, sep, isAbsolute } = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
-const { dataRoot, readFile, locked, json, active } = require('./storage')
+const { dataRoot, readFile, locked, json, implicitSession } = require('./storage')
 const { vaultRoot } = require('./shadow')
 const { overview, context } = require('./context')
 const { uri, mimeType, tools, resource } = require('./mcp-server')
@@ -106,6 +106,18 @@ const v022Digests = {
 }
 for (const readme of ['35d2c4d328e11f9e', '219e0f183e0ef8d2']) {
   priorReleases.push({ matcher: '*', digests: { ...v022Digests, 'README.md': readme } })
+}
+
+// v0.2.3 (e677487) and its benchmark README on main (f16baf9).
+for (const readme of ['128ce15ae3d2d7ff', '514f2889e4da3f22']) {
+  priorReleases.push({
+    matcher: '*',
+    digests: { ...v022Digests, 'README.md': readme, 'NOTICE': 'c7d8ff831c00bff1',
+      'plugin.json': '1c4c2b31a78eb905', 'bin/run-node.sh': '7affa7e2dfcd3c0b',
+      'src/shell-runner.js': 'e03051f7e88580f9', 'src/hook-cli.js': '198e615a84f525d9',
+      'src/hook-pipe.js': '2fdeaf2d940cc173', 'src/manager.js': '3e843442b01ea120',
+      'src/ui/dashboard.html': 'b6e2de06e5d27e3c' }
+  })
 }
 
 function bundle(data) {
@@ -282,7 +294,7 @@ function doctor(config, data) {
 function report(config, data, settings) {
   const dir = join(config, 'plugins', name)
   const root = dataRoot(data || installedData(dir))
-  const id = process.env.ANTIGRAVITY_CONVERSATION_ID || active(root)
+  const id = process.env.ANTIGRAVITY_CONVERSATION_ID || implicitSession(root, settings ? 'configure' : 'overview')
   if (settings) {
     if (!id) throw Error('No active session')
     return context(root, id, { action: 'configure', ...settings })

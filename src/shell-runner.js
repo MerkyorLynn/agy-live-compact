@@ -6,7 +6,7 @@ const { isUtf8 } = require('node:buffer')
 const { constants } = require('node:os')
 const { archive, makeTarget, RECORD } = require('./shadow')
 const { CAP, dataRoot, load, update, logError, recordRead } = require('./storage')
-const { MIN_INGRESS, mayOffload, tokens } = require('./penro-policy')
+const { MIN_INGRESS, mayOffload, tokens, policyEnv } = require('./penro-policy')
 const { isPureRead } = require('./penro-read-targets')
 const { stage, consume } = require('./receipts')
 
@@ -424,7 +424,8 @@ function wrap(input, dataDir, env = process.env) {
   if (typeof base !== 'string' || !isAbsolute(base) || typeof dir !== 'string') return {}
   const cwd = resolve(base, dir)
   if (shouldSkipWrap(command, env, cwd)) return {}
-  const config = { dataDir, conversationId: input.conversationId, call: id, cwd, modelName: input.modelName }
+  const config = { dataDir, conversationId: input.conversationId, call: id, cwd, modelName: input.modelName,
+    hookPolicy: policyEnv(env) }
   // The outer shell must never evaluate substitutions in the original command.
   if (win) config.command = command
   const arg = Buffer.from(JSON.stringify(config)).toString('base64url')
@@ -588,12 +589,13 @@ async function run(config) {
   let root
   try {
     root = dataRoot(dataDir)
+    const env = config.hookPolicy ?? process.env
     if (process.exitCode) recordRead(root, id, call, false)
     if (!signal && chunks && Math.ceil(size / 4) > MIN_INGRESS) {
       const s = load(root, id)
       if (s.latestModel === 'unknown') s.latestModel = config.modelName
       const pureRead = code === 0 && size <= 12000 && isPureRead(command)
-      const data = mayOffload(s, { tokens: Math.ceil(size / 4), pureRead, exitCode: code })
+      const data = mayOffload(s, { tokens: Math.ceil(size / 4), pureRead, exitCode: code }, env)
         ? Buffer.concat(chunks.map(([, b]) => b)) : null
       if (data && isUtf8(data) && !data.includes(0)) {
         const target = makeTarget()
@@ -605,7 +607,7 @@ async function run(config) {
             archive(root, id, target, data, details, CAP, () => {
               stage(root, id, call, cardText, code)
               staged = true
-            })
+            }, env)
           } catch (error) {
             if (staged) consume(root, id, call)
             throw error

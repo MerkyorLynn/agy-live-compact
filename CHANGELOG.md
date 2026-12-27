@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4] - 2026-12-28
+
+- Preserve the latest hook policy across delayed shell completions. Deduplicate retries and recover unacknowledged warnings and recovery directories.
+- Resolve exact checkpoint IDs across sessions, require a conversation ID for ambiguous actions and keep secondary recall feedback best-effort.
+- Calibrate from the last model sample before a checkpoint, discard contradicted estimates, bound warnings and wait for fresh usage before applying pressure.
+- Account for recalled KV and apply the adaptive small-output floor in `latest` and `experimental`, preserve the `paper-v1` baseline and count each recalled source once per turn.
+
 ## [0.2.3] - 2026-12-27
 
 - Skip `PreToolUse` command wrapping for Antigravity plugin and auth CLIs (`gh` / `gh.cmd`, `gdrive`, `gdocs`, `gsheets`, `gslides`, `gmail`, `gcalendar`, `gcal`, `gworkspace`, `gws`, `agy`), `AGY_ACCOUNT=...` account-routed commands, and scripts invoked under `.gemini/config/plugins/` or `.gemini/plugins/` (including PowerShell `& "..."`, `cmd /c`, pipelines and chained commands), preventing host credential injection (`GH_TOKEN` / OAuth) and shim checks from breaking (#3, thanks @thomaswcy0116).

@@ -8,7 +8,7 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.3 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.4 · Node.js 22+
 
 ## v0.2.1 实测基准（前后端 12 题成对 24 跑）
 
@@ -43,7 +43,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通�
 
 </details>
 
-## 安装与检查 v0.2.3
+## 安装与检查 v0.2.4
 
 安装前请先审查源码和命令权限。使用 Node.js 22 或更高版本，按需运行以下命令。
 
@@ -60,16 +60,16 @@ npx agy-live-compact uninstall
 从源码安装时，在仓库根目录运行 `node bin/agy-live-compact.js install`。
 其他子命令也可以用同样的方式运行。
 
-默认安装到 `~/.gemini/config/plugins/agy-live-compact/`，不会修改 `config.json`。
+默认安装到 Antigravity 的用户插件目录，不会修改 `config.json`。
 也可以将本仓库直接克隆到工作区的 `.agents/plugins/agy-live-compact/`。
 Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成直接调用
 `node` 的配置，需要 PATH 中的 Node 和 Windows PowerShell。
 
 所有子命令接受 `--config-dir DIR` 和 `--data-dir DIR`。数据目录请使用独立的
 私有目录，放在插件之外。默认优先使用宿主的 `PLUGIN_DATA`，缺失时使用
-`~/.gemini/antigravity/plugin_data/agy-live-compact`。在外部终端运行 stats 或 doctor 时，
+宿主的默认用户插件数据目录。在外部终端运行 stats 或 doctor 时，
 如果宿主使用了不同目录，请传相同的 `--data-dir`。安装时指定的覆盖路径在两端生效。
-再次运行 `install` 可校验并升级未修改的 v0.2.2，保留原数据目录。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
+再次运行 `install` 可校验并升级未修改的 v0.2.3，保留原数据目录。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
 
 **权限与隐私** 仅在可信工作区启用。PreToolUse 改写命令时显式返回
 `decision: "allow"`，可能改变宿主的逐条审批行为。完整输出可能包含密钥。
@@ -86,10 +86,16 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 面板还可以切换 Preset 或点击 Freeze / Resume。
 面板直接调用应用专用的 `live_compact_app_inspect`，无需模型生成消息。
 冻结会暂停新命令包装、归档和预警。已有卡片、检查点与原生压缩后的恢复仍可用。
-命令行 `preset` 不带参数时显示当前设置。命令默认使用活动会话，可通过
-`ANTIGRAVITY_CONVERSATION_ID` 指定会话。
+命令行 `preset` 不带参数时默认显示活动会话的设置。可通过
+`ANTIGRAVITY_CONVERSATION_ID` 指定会话。其他会话已有数据或设置时，命令行修改操作必须指定会话。
 
-新会话依次读取 `AGY_LIVE_COMPACT_PRESET`、`PENRO_PRESET` 和默认值 `latest`。
+显式设置的会话预设优先。否则，每次钩子调用依次读取 `AGY_LIVE_COMPACT_PRESET`、`PENRO_PRESET` 和默认值 `latest`。
+
+**从 v0.2.3 升级到 v0.2.4。** v0.2.3 只保存生效的预设，没有记录 `presetSource`，
+因此无法区分默认的 `latest` 和用户主动选择的 `latest`。为保留用户选择，v0.2.4 将旧版已保存的预设
+视为会话设置（`presetSource: "session"`），可通过侧栏、命令行或 `configure` 修改。
+未保存预设的会话跟随钩子环境（`presetSource: "environment"`），直到用户显式选择预设，包括 `latest`。
+
 `vnext` 等同于 `latest`。`paper-v1` 使用论文版折叠估计。`experimental` 根据原生压缩
 间隔估算输出驻留步数，保留最近 256 个待结算归档试验，迟到的重读按剩余权重计入。
 该预设每轮最多计一次历史回查反馈，安静轮次会让重用间隔逐步回归基线。
@@ -108,6 +114,10 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 `live_compact_dashboard({})`。Refresh 更新遥测。点击归档或检查点查看详情。
 应用专用的 `live_compact_app_inspect` 直接读取数据。只有主动点击附加按钮才会把
 指针放进下一条消息。模型可向 `live_compact_context` 传入以下参数。
+请在调用时附上当前 `<live_compact_notice>` 或 `<penro_directory>` 中的准确 `conversationId`。
+如果其他会话已有数据或设置，未指定目标的搜索、保存或读取最新锚点及会话控制都需要明确指定会话 ID。
+会话闲置多久都不会自动消除歧义。
+完整的 `checkpoint:<id>` 和 `ingress:<id>` 可以定位到记录所属的会话。
 
 | 目的 | 参数 |
 | --- | --- |
@@ -132,27 +142,38 @@ nextCharOffset 续读，字符位置从 0 开始。默认读取 120 行，显式
 `find` 默认返回 20 条原文匹配，最多 200 条。在 latest 和 experimental 下，未指定 limit
 且达到上限时会附带 `narrowingHint`。
 
-同一用户轮内，分页读取或多次搜索命中同一归档只计一次回查。每轮最多记录
+同一用户轮内，分页读取或多次搜索命中同一归档只计一次回查。使用完整的 ingress 指针时，
+即使活跃会话切换，回查也会计入归档所属会话。显式指定其他读取会话且该会话可写时，它也会收到
+本轮反馈，原始归档的重读结果只在所属会话结算。每轮最多记录
 256 个不同来源，包含已保存的检查点。目录和索引浏览、查找失败、搜索无结果均不计入反馈。
 
 ## 成本和边界
 
-上下文占用低于 450,000 tokens 窗口的 65% 时，成功执行的定向只读命令
+窗口上限依次采用 `AGY_LIVE_COMPACT_CEILING`、`AGY_CLI_AUTO_COMPACT_OVERRIDE`、
+最近一次原生检查点前的最后一条模型用量记录，均不可用时默认 450,000。
+环境变量下限为 32,000 tokens，支持十进制缩写，例如 `258K`（258,000）或 `1M`（1,000,000）。
+自动校准要求检查点前最后一条模型记录有明确的模型标识，且有效用量至少为 100,000 tokens。
+切换模型或后续用量超过估计值时，该估计立即失效。原生压缩后或 256 KiB 尾部扫描出现缺口时，
+收到新的模型用量记录才恢复压力判断。面板显示钩子记录的会话策略。
+
+上下文占用低于有效窗口上限的 65% 时，成功执行的定向只读命令
 （`cat`、`sed`、`nl`、`head`、`tail`、`jq`、`awk`、`grep`、`rg`）
 可直接保留不超过 12,000 字节的输出。混合命令和执行失败的读取仍按常规策略判断。
 
 缓存命中率取自最近模型步骤的缓存读取量除以输入与缓存读取之和。
 Penro Loop v1.2.0 根据模型费率、上下文长度、重用间隔 τ 与重读概率 offload_q
-计算归档阈值，再按实际预览成本判断。在 `latest` 下，若当前上下文加上即将进入的
-Shell 或外部 MCP 输出达到 450,000 减去制动余量，即使常规成本判断建议保留原文，
+计算归档阈值，再按实际预览成本判断。在 `latest` 和 `experimental` 下，两次判断都计入回查片段与预览卡片共同驻留的缓存成本。`paper-v1` 保持原始公式。
+占用低于 65% 时，`latest` 和 `experimental` 的阈值下限均包括 650 tokens 预览、1,000 tokens 目标节省量
+及预计回查量（`offload_q × 1,000`，四舍五入）。在 `latest` 下，若当前上下文加上即将进入的
+Shell 或外部 MCP 输出达到窗口上限减去制动余量，即使常规成本判断建议保留原文，
 也可在宿主压缩前提前归档大输出。归档仍须超过大小下限，且至少净省 250 tokens。
-Gemini 4、Helium、Neon 编排器、GPT-6、DeepSeek V4 和 GLM-5 的别名在缺少精确费率时
-使用相对估计。Gemini 2.5 Pro 与 GPT-5.4 的
-价格分界分别为 200K、272K，独立于物理预警线。
+缺少精确费率时使用相对估计。200K 和 272K 的价格分界独立于物理预警线。
 
-默认预警线为 450,000 减去制动余量。即使手动调低预警线，窗口占用低于 72% 时
-也不会发送检查点提醒。最近 20 次正增长各自限幅到 12,000 tokens，
-用两倍 p90 与窗口最大值中的较大者加 400，再限制到 12,000–24,000。
+预警采用有效窗口上限与宿主有效的 `AGY_CLI_AUTO_COMPACT_OVERRIDE` 中较小的值。
+默认预警线为该值减去制动余量。轮内也可触发提醒，每个原生压缩周期最多一次。
+归档数量提示只在新一轮开始时显示。自定义预警线最低为窗口的 72%，最高为默认预警线。
+小窗口优先保证 72% 下限。最近 20 次正增长各自限幅到 12,000 tokens，
+用两倍 p90 与窗口最大值中的较大者加 400，再限制到 12,000–24,000，且不超过窗口上限的 35%。
 面板显示当前 p90、余量与预警线。读取文件和搜索会在调用成功后更新重用统计。
 
 外部 MCP 工具仅在 PostToolUse 时读取同目录的 `transcript_full.jsonl`。
@@ -162,7 +183,8 @@ Gemini 4、Helium、Neon 编排器、GPT-6、DeepSeek V4 和 GLM-5 的别名在�
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | 归档阈值下限 |
+| AGY_LIVE_COMPACT_CEILING | 自动 | 指定插件采用的窗口上限 |
+| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | 归档的绝对下限，接近压缩时也生效 |
 | AGY_LIVE_COMPACT_WARN_TOKENS | 动态 | 每次压缩周期至多提醒一次 |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | 设为 0 关闭仅用户可见的归档提示 |
 | AGY_LIVE_COMPACT_SKIP_COMMANDS | 空 | 额外跳过包装的可执行文件名，用逗号、分号或空白字符分隔（如 `glab,linear`） |
@@ -170,7 +192,7 @@ Gemini 4、Helium、Neon 编排器、GPT-6、DeepSeek V4 和 GLM-5 的别名在�
 为保留宿主凭证注入和插件启动脚本的校验，只要命令链或管道中任一环节调用
 `gh`（含 `gh.cmd`）、`gdrive`、`gdocs`、`gsheets`、`gslides`、`gmail`、`gcalendar`、
 `gcal`、`gworkspace`、`gws` 或 `agy`，`PreToolUse` 就会原样放行整条命令。
-设置 `AGY_ACCOUNT` 或运行 `.gemini/config/plugins/`、`.gemini/plugins/` 下的脚本时也会跳过包装。
+设置 `AGY_ACCOUNT` 或运行宿主插件目录下的脚本时也会跳过包装。
 匹配时只看文件名，忽略大小写和 `.exe`、`.cmd`、`.bat`、`.ps1`、`.com` 后缀。
 请在启动 Antigravity 前通过宿主环境变量补充命令名。钩子只检查命令文本，无法解析别名或动态拼接的命令名。
 
@@ -188,5 +210,6 @@ SHA-256。二进制、超过 8 MiB、空间不足或校验失败时直接透传�
 
 MCP 进程可在私有数据目录建立临时命名管道，不监听网络端口。在提供所需 Bash
 内建命令的 Unix 环境中，默认安装的短单行请求可复用该进程。长请求、多行输入、
-显式安装路径覆盖、通道繁忙或无服务时仍启动独立 Node。等待响应超时则返回空对象。
+显式安装路径覆盖、通道繁忙或无服务时仍启动独立 Node。每次请求都携带调用方的策略设置。
+等待响应超时后，独立进程可以补发未确认的检查点提醒，不会重放工具结果。
 冷启动时延包含 shell 与 Node 初始化，不能保证每次都低于 10 ms。

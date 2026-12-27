@@ -4,7 +4,7 @@ const { dirname, join, resolve, parse } = require('node:path')
 const { homedir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { economics, observeFiles } = require('./penro-policy')
+const { economics, observeFiles, policyEnv, POLICY_KEYS, hasSessionPreset } = require('./penro-policy')
 const CAP = 256 * 1024 ** 2
 const digest = data => createHash('sha256').update(data).digest('hex')
 const win = process.platform === 'win32'
@@ -47,8 +47,7 @@ function directory(path, force = false) {
   }
   return path
 }
-function regular(path) {
-  const st = fs.lstatSync(path)
+function regular(path, st = fs.lstatSync(path)) {
   if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) throw Error('Unsafe file')
   return st
 }
@@ -99,18 +98,18 @@ function recover(lock) {
   const claim = lock+'.reap'
   try { fs.writeFileSync(claim,'',{flag:'wx',mode:0o600}) } catch { return }
   try {
-    if (readFile(lock,128).toString() === owner) fs.unlinkSync(lock)
+    if (readFile(lock,128).toString() === owner) fs.rmSync(lock)
   } catch { /* another contender recovered it */ }
-  finally { try { fs.unlinkSync(claim) } catch {} }
+  finally { try { fs.rmSync(claim) } catch {} }
 }
-function locked(base, fn, key = '.lock') {
+function locked(base, fn, key = '.lock', waitMs = 10000) {
   const lock = join(base, key)
   const token = process.pid + ':' + randomUUID()
-  const until = Date.now() + 10000
+  const until = Date.now() + waitMs
   for (;;) {
     try { fs.writeFileSync(lock, token, { mode: 0o600, flag: 'wx' }); break }
     catch (e) {
-      if (!['EEXIST', ...(win ? ['EACCES', 'EPERM'] : [])].includes(e.code) || Date.now() > until)
+      if (!['EEXIST', ...(win ? ['EACCES', 'EPERM'] : [])].includes(e.code) || Date.now() >= until)
         throw Error('Vault busy or inaccessible')
       if (e.code === 'EEXIST') recover(lock)
       Atomics.wait(delay, 0, 0, 5)
@@ -119,7 +118,7 @@ function locked(base, fn, key = '.lock') {
   try { return fn() }
   finally {
     try {
-      if (!win || readFile(lock, 128).toString() === token) fs.unlinkSync(lock)
+      if (!win || readFile(lock, 128).toString() === token) fs.rmSync(lock)
     } catch (e) { if (e.code !== 'ENOENT') throw e }
   }
 }
@@ -179,14 +178,20 @@ function appendReads(file, data) {
   } catch { /* A racing rotation can drop a sample. Never block the actual tool. */ }
 }
 
-function replayReads(s, file) {
+function replayReads(s, file, offset = 0, step = s.calls) {
   if (!fs.existsSync(file)) return
-  const pending = new Map(s.pendingReads)
   let data
   try { data = readFile(file, READ_BUDGET * 2).toString() } catch { return }
   const batch = digest(data)
-  if (s.readBatch === batch) return
-  s.readBatch = batch
+  if (s.readBatch !== batch) {
+    s.readBatch = batch
+    applyReads(s, data.slice(offset), step)
+  }
+  return data.length
+}
+
+function applyReads(s, data, step) {
+  const pending = new Map(s.pendingReads)
   for (const line of data.split('\n')) {
     if (!line) continue
     let row
@@ -194,7 +199,7 @@ function replayReads(s, file) {
     if (!Array.isArray(row) || row.length !== 3) continue
     const [, key, event] = row
     if (Array.isArray(event)) {
-      pending.set(key, { targets: event, step: s.calls })
+      pending.set(key, { targets: event, step })
       if (pending.size > 64) pending.delete(pending.keys().next().value)
     } else {
       const read = pending.get(key)
@@ -217,29 +222,186 @@ function snapshot(root, id) {
   return state
 }
 
-function load(root, id, writing = false) {
-  flushReads()
+// A policy change also matters when a tool stays inline. Avoid a write for
+// unchanged settings and leave unrelated wildcard events on their fast path.
+function hookSnapshot(root, id, env) {
+  const s = snapshot(root, id)
+  if (s.hookPolicy && POLICY_KEYS.every(key => s.hookPolicy[key] === (env[key] ?? null))) return s
+  return update(root, id, state => state, env)
+}
+
+const NONCE_TAIL = 32
+const NONCE_BUDGET = 1024 ** 2
+
+// The next reservation must be able to retain the oldest identity, newline included.
+function archiveFull(bytes, recent) {
+  return bytes >= NONCE_BUDGET ||
+    (recent.length >= NONCE_TAIL && bytes + Buffer.byteLength(recent[0]) + 1 > NONCE_BUDGET)
+}
+
+// Reserve on the private draft only. An unconfirmed notice owner is handled
+// separately by the hook, before checking completed request identities.
+function reserveNonce(root, s, nonce) {
+  const recent = s.invocationNonces ?? (s.lastInvocationNonce ? [s.lastInvocationNonce] : [])
+  if (s.nonceOverflow || typeof nonce !== 'string' || nonce.length > 256 || /[\r\n\0]/.test(nonce)) return false
+  if (recent.length >= NONCE_TAIL || s.nonceArchiveBytes) {
+    const file = join(root, 'sessions', session(s.conversationId) + '.nonces')
+    let history = ''
+    try {
+      history = readFile(file, NONCE_BUDGET).toString()
+    } catch (error) {
+      if (error.code !== 'ENOENT' || s.nonceArchiveBytes) return false
+    }
+    const bytes = Buffer.byteLength(history)
+    const committed = s.nonceArchiveBytes ?? 0
+    const lines = '\n' + history
+    if (bytes < committed || !lines.endsWith('\n')) return false
+    // A spill can survive a failed session rename. Don't append it twice.
+    if (bytes > committed && lines.endsWith('\n' + recent[0] + '\n')) recent.shift()
+    s.nonceArchiveBytes = bytes
+    if (archiveFull(bytes, recent)) s.nonceOverflow = true
+    if (s.nonceOverflow || lines.includes('\n' + nonce + '\n')) return false
+  }
+  if (recent.includes(nonce)) return false
+  s.invocationNonces = [...recent, nonce]
+  delete s.lastInvocationNonce
+  return true
+}
+
+// Append before replacing the JSON. A crash can leave an identity in both
+// places but never evict it from both. The session lock serializes writers.
+function spillNonces(dir, s) {
+  if (!(s.invocationNonces?.length > NONCE_TAIL)) return
+  const evicted = s.invocationNonces.slice(0, -NONCE_TAIL)
+  const data = evicted.join('\n') + '\n'
+  const bytes = s.nonceArchiveBytes + Buffer.byteLength(data)
+  if (s.nonceOverflow || bytes > NONCE_BUDGET || evicted.some(n => /[\r\n\0]/.test(n))) {
+    s.nonceOverflow = true
+    return
+  }
+  const file = join(dir, session(s.conversationId) + '.nonces')
+  const st = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (st) regular(file, st)
+  const flags = fs.constants
+  const fd = fs.openSync(file, flags.O_WRONLY | flags.O_APPEND | (st ? 0 : flags.O_CREAT | flags.O_EXCL) |
+    (flags.O_NOFOLLOW || 0) | (flags.O_NONBLOCK || 0), 0o600)
+  try {
+    const opened = regular(file, fs.fstatSync(fd))
+    if (opened.size !== s.nonceArchiveBytes || (st && (opened.ino !== st.ino || opened.dev !== st.dev))) {
+      throw Error('Nonce archive changed')
+    }
+    fs.writeFileSync(fd, data)
+    fs.fsyncSync(fd)
+    s.invocationNonces.splice(0, evicted.length)
+    s.nonceArchiveBytes = bytes
+    if (archiveFull(bytes, s.invocationNonces)) s.nonceOverflow = true
+  } finally { fs.closeSync(fd) }
+}
+
+// Only a cold writer can create this file, after writing to stdout. Keep
+// it until a successful session save incorporates the delivery.
+function writtenMarker(dir, claim) {
+  return join(dir, '.written-' + session(claim))
+}
+
+function removeWritten(dir, s, claims) {
+  const failed = []
+  for (const claim of claims) {
+    if (claim === s.pendingDelivery?.claim) continue
+    try {
+      const path = writtenMarker(dir, claim)
+      const owner = readFile(path, 128).toString()
+      // Earlier versions wrote an empty file under the unique claim.
+      if (!owner || owner === s.conversationId) fs.rmSync(path, { force: true })
+    } catch (error) {
+      if (error.code !== 'ENOENT') failed.push(claim)
+    }
+  }
+  return failed
+}
+
+function applyDelivery(s) {
+  if (s.pendingDelivery.kind === 'warning') s.warnedAt = s.pendingDelivery.generation
+  delete s.pendingDelivery
+}
+
+function load(root, id, { writing, hookEnv, cleanup, warm } = {}) {
+  if (!warm) flushReads()
   const state = snapshot(root, id)
-  const journal = join(root, 'sessions', id + '.reads')
-  const batch = journal + '.batch'
-  if (writing && !fs.existsSync(batch) && fs.existsSync(journal)) fs.renameSync(journal, batch)
-  replayReads(state, batch)
-  if (!writing) replayReads(state, journal)
+  if (!writing) delete state.staleWrittenMarkers
+  if (state.pendingDelivery) {
+    const { claim } = state.pendingDelivery
+    const path = writtenMarker(join(root, 'sessions'), claim)
+    const marker = fs.lstatSync(path, { throwIfNoEntry: false })
+    if (marker) {
+      const owner = readFile(path, 128).toString()
+      if (owner && owner !== id) throw Error('Marker session mismatch')
+      applyDelivery(state)
+      cleanup?.push(claim)
+    }
+  }
+  if (hookEnv) state.hookPolicy = policyEnv(hookEnv)
+  if (!writing) {
+    const journal = join(root, 'sessions', id + '.reads')
+    replayReads(state, journal + '.batch')
+    replayReads(state, journal)
+  }
   return state
 }
 
-function update(root, id, fn) {
+const SKIP_SAVE = Symbol('discard session draft')
+function update(root, id, fn, hookEnv, waitMs) {
+  return editSession(root, id, fn, { hookEnv, waitMs })
+}
+
+function editSession(root, id, fn, { hookEnv, waitMs, warm } = {}) {
   const dir = directory(join(root, 'sessions'))
   return locked(dir, () => {
-    const s = load(root, id, true)
-    const result = fn(s)
+    const cleanup = []
+    const s = load(root, id, { writing: true, hookEnv, cleanup, warm })
+    const journal = join(dir, id + '.reads')
+    const batch = journal + '.batch'
+    const hasBatch = fs.existsSync(batch)
+    const rotate = !hasBatch && fs.existsSync(journal)
+    if (rotate && !warm) fs.renameSync(journal, batch)
+    // Evaluate the warm request once. Until it commits, even the journal
+    // and any queued reads must remain untouched.
+    const step = s.calls
+    const offset = replayReads(s, rotate && warm ? journal : batch)
+    const buffered = warm && !hasBatch && queued.get(journal)
+    if (buffered) applyReads(s, buffered.join(''), step)
+    const result = fn(s, () => {
+      const { claim } = s.pendingDelivery
+      const path = writtenMarker(dir, claim)
+      try {
+        fs.writeFileSync(path, id, { flag: 'wx', mode: 0o600 })
+        cleanup.push(claim)
+      } catch (error) {
+        // If the marker alone failed, still try to persist the confirmation.
+        logError(root, error)
+      }
+      applyDelivery(s)
+    })
+    if (result === SKIP_SAVE) return result
+    if (warm && rotate) {
+      fs.renameSync(journal, batch)
+      // Fold only concurrent appends, but acknowledge the entire batch.
+      replayReads(s, batch, offset, step)
+    }
     s.updatedAt = Date.now()
     Object.assign(s, economics(s))
+    spillNonces(dir, s)
+    // Persist cleanup intent in the same save as confirmation. Only earlier
+    // confirmations are safe to unlink before this save succeeds.
+    const stale = removeWritten(dir, s, s.staleWrittenMarkers ?? [])
+    if (stale.length || cleanup.length) s.staleWrittenMarkers = stale.concat(cleanup)
+    else delete s.staleWrittenMarkers
     save(join(dir, id + '.json'), s)
-    const batch = join(dir, id + '.reads.batch')
-    if (fs.existsSync(batch)) fs.unlinkSync(batch)
+    if (buffered) queued.delete(journal)
+    removeWritten(dir, s, cleanup)
+    if (fs.existsSync(batch)) fs.rmSync(batch)
     return result
-  }, '.' + session(id) + '.lock')
+  }, '.' + session(id) + '.lock', waitMs)
 }
 
 function sessions(root) {
@@ -253,6 +415,25 @@ function active(root) {
   return fs.existsSync(file) ? session(json(file).conversationId) : undefined
 }
 
+// A global active pointer can change between adjacent calls in different
+// windows. Neither inactivity nor a turn's Stop proves a window was closed.
+// SessionStart alone has no searchable data. Any other populated session
+// makes even an untargeted search unsafe, including from an empty window.
+function implicitSession(root, action) {
+  const id = active(root)
+  if (!id || action === 'stats' || action === 'overview') return id
+  for (const key of sessions(root)) {
+    if (key === id) continue
+    try {
+      const s = snapshot(root, key)
+      if (!(s.calls || s.archivedOutputs || s.retained || s.anchors.length || s.recent.length ||
+          s.frozen || s.disabled || hasSessionPreset(s))) continue
+    } catch { /* An unreadable session cannot be ruled out. */ }
+    throw Error('Ambiguous session. Pass conversationId from the current hook notice or directory.')
+  }
+  return id
+}
+
 function logError(root, error) {
   try {
     save(join(root, 'last-error.json'), { at: Date.now(), code: error.code || error.name })
@@ -261,5 +442,5 @@ function logError(root, error) {
 
 module.exports = {
   CAP, digest, session, directory, regular, readFile, atomic, locked, json, save,
-  dataRoot, snapshot, load, update, recordRead, flushReads, sessions, active, logError
+  dataRoot, snapshot, hookSnapshot, load, update, editSession, SKIP_SAVE, reserveNonce, recordRead, flushReads, sessions, active, implicitSession, logError
 }

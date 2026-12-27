@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
-import { fixture, node, run } from './support.mjs'
+import { fixture, node, run, append, model } from './support.mjs'
 import { archive, makeTarget, RECORD } from '../src/shadow.js'
-import { digest } from '../src/storage.js'
+import { active, digest, load } from '../src/storage.js'
 import { readable, recoverBody } from '../src/structure-view.js'
 
 const uri = 'ui://live-compact/dashboard.html'
@@ -38,7 +38,7 @@ test('stdio discovery, typed resource, exact pane visibility and empty launch', 
     ['resources/read', { uri }], ['tools/list'], call(pane, {}))
   assert.deepEqual(init.capabilities, { tools: {}, resources: {} })
   assert.equal(init.protocolVersion, '2025-06-18')
-  assert.equal(init.serverInfo.version, '0.2.3')
+  assert.equal(init.serverInfo.version, '0.2.4')
   assert.deepEqual(resources.resources, [{ uri, mimeType, name: 'Live Compact Dashboard',
     _meta: { ui: { prefersBorder: false } } }])
   assert.deepEqual(read.contents, [{ uri, mimeType, text: fs.readFileSync('src/ui/dashboard.html', 'utf8') }])
@@ -209,18 +209,66 @@ test('pathological regex times out at 250 ms and server remains usable', t => {
   assert.ok(performance.now() - start < 2500)
 })
 
-test('exact cross-session pointers follow the reader’s turn without training the archive owner', t => {
+test('implicit exact read and find credit only the owner after active session drift', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  const target = store(f, 'old\ndata')
+  const another = store(f, 'second')
+  const before = f.state()
+  f.hook('SessionStart', { conversationId: 'other' })
+  const unrelated = load(f.root, 'other')
+  const args = { action: 'read', target: target + '#L1' }
+  const toolCall = { name: ctx, id: 'read-1', args }
+  f.hook('PreToolUse', { toolCall })
+  assert.equal(f.state().recallHits, 0)
+  const [page, found, empty, scoped] = rpc(f, call(ctx, args),
+    call(ctx, { action: 'find', target: another, query: 'second' }),
+    call(ctx, { action: 'find', target, query: 'absent' }),
+    call(ctx, { action: 'find', query: 'second' }),
+    call(app, { action: 'read', target, offset: 2 }), call(ctx, { action: 'find', target, query: 'old' }))
+  f.hook('PostToolUse', { toolCall })
+  assert.equal(page.structuredContent.lines[0].text, 'old')
+  assert.equal(found.structuredContent.hits[0].target, another)
+  assert.deepEqual(empty.structuredContent.hits, [])
+  assert.ok(scoped.isError)
+  assert.match(scoped.content[0].text, /conversationId/)
+  const owner = f.state()
+  assert.equal(owner.recallHits, 2)
+  assert.equal(owner.reused, 2)
+  assert.equal(owner.estimators.archiveMisses, 2)
+  assert.equal(owner.offloadAlpha, before.offloadAlpha + 2)
+  assert.equal(owner.offloadBeta, before.offloadBeta)
+  assert.equal(owner.q, 3 / 12)
+  assert.ok(owner.thresholdTokens > before.thresholdTokens)
+  assert.deepEqual(owner.pendingOffloads, [])
+  assert.equal(active(f.root), 'other')
+  assert.deepEqual(load(f.root, 'other'), unrelated)
+})
+
+test('explicit cross-session reads settle the owner once and follow each reader’s turn', t => {
   const f = fixture(t)
   f.hook('SessionStart')
   const target = store(f, 'old\ndata', 'prior')
-  const read = call(ctx, { action: 'read', target: target + '#L1' })
-  const find = call(ctx, { action: 'find', target, query: 'data' })
-  rpc(f, read, find)
-  assert.equal(f.state().recallHits, 1)
-  f.hook('PreInvocation', { invocationNum: 0 })
-  const [, , owner] = rpc(f, find, read, call(ctx, { action: 'stats' }, 'prior'))
-  assert.equal(f.state().recallHits, 2)
-  assert.equal(owner.structuredContent.recallHits, 0)
+  f.env.ANTIGRAVITY_CONVERSATION_ID = 'env'
+  const read = { action: 'read', target: target + '#L1' }
+  const find = { action: 'find', target, query: 'data' }
+  rpc(f, call(ctx, { ...read, conversationId: 'explicit' }, 'meta'),
+    call(ctx, find, 'meta'), call(ctx, read), call(ctx, find))
+  for (const reader of ['explicit', 'meta', 'env']) {
+    const s = load(f.root, reader)
+    assert.equal(s.recallHits, 1)
+    assert.equal(s.offloadAlpha, 1)
+    assert.equal(s.estimators.archiveMisses, 1)
+  }
+  f.hook('PreInvocation', { conversationId: 'meta', invocationNum: 0 })
+  rpc(f, call(ctx, find, 'meta'), call(ctx, read, 'meta'))
+  assert.equal(load(f.root, 'meta').recallHits, 2)
+  const owner = load(f.root, 'prior')
+  assert.equal(owner.recallHits, 1)
+  assert.equal(owner.reused, 1)
+  assert.equal(owner.offloadAlpha, 2)
+  assert.deepEqual(owner.pendingOffloads, [])
+  assert.equal(f.state().recallHits, 0)
 })
 
 test('scan cap at 64 MiB and single entry cap at 8 MiB', t => {
@@ -302,4 +350,201 @@ test('session disable persists across MCP processes, preserves recall, and is in
   assert.equal(resumed.structuredContent.frozen, true)
   assert.equal(resumed.structuredContent.disabled, false)
   assert.equal(resumed.structuredContent.preset, 'experimental')
+})
+
+test('exact checkpoint owner survives populated session drift and unbound session actions fail closed', t => {
+  const f = fixture(t, 'owner-A')
+  f.hook('SessionStart')
+  const target = store(f, 'A-only')
+  const [saved] = rpc(f, call(ctx, { action: 'checkpoint', summary: 'anchor A' }))
+  const anchor = saved.structuredContent.target
+  f.hook('SessionStart', { conversationId: 'active-B' })
+  store(f, 'B-only', 'active-B')
+  const [second] = rpc(f, call(ctx, { action: 'checkpoint', summary: 'anchor B' }, 'active-B'))
+  assert.ok(second.structuredContent.saved)
+  const before = load(f.root, 'active-B')
+  const [read, fetched, missing, partial, ...unsafe] = rpc(f,
+    call(ctx, { action: 'read', target: anchor }),
+    call(ctx, { action: 'checkpoint', target: anchor }),
+    call(ctx, { action: 'read', target: 'checkpoint:' + 'f'.repeat(32) }),
+    call(ctx, { action: 'read', target: anchor.slice(0, -1) }),
+    call(ctx, { action: 'read', target: 'checkpoint' }), call(ctx, { action: 'checkpoint' }),
+    call(ctx, { action: 'checkpoint', target: anchor, summary: 'misdirected' }),
+    call(ctx, { action: 'checkpoint', summary: 'new' }),
+    call(ctx, { action: 'configure', frozen: true }), call(ctx, { action: 'disable' }),
+    call(ctx, { action: 'enable' }), call(ctx, { action: 'find', query: 'B-only' }),
+    call(app, { action: 'configure', preset: 'experimental' }), call(app, { action: 'disable' }))
+  assert.equal(read.structuredContent.summary, 'anchor A')
+  assert.deepEqual(fetched.structuredContent, read.structuredContent)
+  assert.ok(missing.isError && partial.isError)
+  for (const response of unsafe) {
+    assert.ok(response.isError)
+    assert.match(response.content[0].text, /conversationId/)
+    assert.doesNotMatch(JSON.stringify(response), /owner-A|active-B|B-only|anchor B/)
+  }
+  assert.equal(f.state().estimators.archiveMisses, 1)
+  assert.deepEqual(f.state().recentReads, [anchor])
+  assert.deepEqual(load(f.root, 'active-B'), before)
+  assert.equal(active(f.root), 'active-B')
+  f.env.ANTIGRAVITY_CONVERSATION_ID = 'owner-A'
+  const [paused, resumed, found] = rpc(f, call(ctx, { action: 'disable' }),
+    call(ctx, { action: 'enable', conversationId: 'owner-A' }, 'active-B'),
+    call(ctx, { action: 'find', query: 'A-only' }, 'owner-A'))
+  assert.equal(paused.structuredContent.disabled, true)
+  assert.equal(resumed.structuredContent.disabled, false)
+  assert.equal(found.structuredContent.hits[0].target, target)
+  assert.deepEqual(load(f.root, 'active-B'), before)
+  append(f.input, model(1), { type: 'CHECKPOINT', step_index: 2 })
+  const msg = f.hook('PreInvocation', { invocationNum: 1 }).injectSteps[0].systemMessage.systemMessage
+  assert.match(msg, /<penro_directory>.*"conversationId":"owner-A"/s)
+  assert.doesNotMatch(msg, /active-B/)
+  const [tools] = rpc(f, ['tools/list'])
+  assert.match(tools.tools[0].inputSchema.properties.conversationId.description, /live_compact_notice.*penro_directory/)
+  assert.match(fs.readFileSync('skills/live-compact/SKILL.md', 'utf8'), /conversationId/)
+})
+
+test('stats, overview, dashboard and checkpoint writes preserve the last hook policy across processes', t => {
+  const f = fixture(t)
+  const plain = { ...f, env: { ...f.env } }
+  Object.assign(f.env, { AGY_CLI_AUTO_COMPACT_OVERRIDE: '258K', AGY_LIVE_COMPACT_MIN_TOKENS: '9000',
+    AGY_LIVE_COMPACT_WARN_TOKENS: '213000', PENRO_PRESET: 'paper-v1',
+    AGY_LIVE_COMPACT_SKIP_COMMANDS: 'private-command' })
+  append(f.input, model(1, 180000, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const prior = f.state()
+  const [stats, overview, dashboard, written, after] = rpc(plain,
+    call(ctx, { action: 'stats' }), call(app, { action: 'overview' }), call(pane, {}),
+    call(ctx, { action: 'checkpoint', summary: 'written' }), call(ctx, { action: 'stats' }))
+  assert.ok(written.structuredContent.saved)
+  for (const s of [stats.structuredContent, overview.structuredContent.activeSession,
+    dashboard.structuredContent.activeSession, dashboard.structuredContent.recentSessions[0], after.structuredContent]) {
+    assert.equal(s.ceiling, 258000)
+    assert.equal(s.thresholdTokens, 9000)
+    assert.equal(s.checkpointWarnTokens, 213000)
+    assert.equal(s.preset, 'paper-v1')
+    assert.equal(s.hookPolicy, undefined)
+  }
+  assert.match(dashboard.content[0].text, /180000 \/ 258000/)
+  assert.ok(!JSON.stringify(prior).includes('private-command'))
+  Object.assign(plain.env, { AGY_LIVE_COMPACT_CEILING: '1M', AGY_LIVE_COMPACT_MIN_TOKENS: '1300' })
+  rpc(plain, call(ctx, { action: 'checkpoint', summary: 'other process' }))
+  assert.equal(f.state().checkpoints, 2)
+  for (const key of ['ceiling', 'checkpointWarnTokens', 'thresholdTokens', 'hookPolicy', 'preset']) {
+    assert.deepEqual(f.state()[key], prior[key])
+  }
+  rpc(plain, call(ctx, { action: 'configure', preset: 'experimental' }))
+  f.hook('PreInvocation', { invocationNum: 1 })
+  assert.equal(f.state().preset, 'experimental')
+  assert.equal(f.state().ceiling, 258000)
+})
+
+test('reader lock contention logs secondary feedback failure without losing a successful read or find', t => {
+  const f = fixture(t)
+  const first = store(f, 'recalled')
+  const second = store(f, 'find me')
+  const lock = join(f.root, 'sessions', '.reader.lock')
+  fs.writeFileSync(lock, 'busy', { flag: 'wx' })
+  const [read, find] = rpc(f,
+    call(ctx, { action: 'read', target: first }, 'reader'),
+    call(ctx, { action: 'find', target: second, query: 'me' }, 'reader'))
+  assert.equal(read.structuredContent.lines[0].text, 'recalled')
+  assert.equal(find.structuredContent.hits[0].target, second)
+  assert.equal(f.state().recallHits, 2)
+  assert.equal(f.state().reused, 2)
+  assert.equal(load(f.root, 'reader').recallHits, 0)
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'busy')
+  assert.ok(JSON.parse(fs.readFileSync(join(f.root, 'last-error.json'))).code)
+  fs.unlinkSync(lock)
+  rpc(f, call(ctx, { action: 'read', target: first }, 'reader'))
+  assert.equal(f.state().recallHits, 2)
+  assert.equal(load(f.root, 'reader').recallHits, 1)
+})
+
+// Serialized with the v0.2.3 storage writer after configuring experimental.
+for (const action of ['CLI freeze', 'untargeted search']) {
+  test('a legacy session with only a saved preset blocks unbound ' + action, t => {
+    const f = fixture(t, 'B')
+    f.hook('SessionStart')
+    const target = store(f, 'B-only')
+    const legacy = join(f.root, 'sessions', 'A.json')
+    fs.copyFileSync(new URL('./fixtures/session-v023.json', import.meta.url), legacy)
+    const before = ['A', 'B'].map(id => load(f.root, id))
+    assert.equal(before[0].preset, 'experimental')
+    assert.equal(before[0].presetSource, undefined)
+    if (action === 'CLI freeze') {
+      const p = run(node, ['bin/agy-live-compact.js', 'freeze', '--data-dir', f.root], { env: f.env })
+      assert.equal(p.status, 1)
+      assert.match(p.stderr, /Ambiguous session.*conversationId/)
+    } else {
+      const [result] = rpc(f, call(ctx, { action: 'find', query: 'B-only' }))
+      assert.ok(result.isError)
+      assert.match(result.content[0].text, /Ambiguous session.*conversationId/)
+      assert.ok(!JSON.stringify(result).includes(target))
+    }
+    assert.deepEqual(['A', 'B'].map(id => load(f.root, id)), before)
+  })
+}
+
+for (const stale of ['A', 'B']) {
+  test('an idle populated ' + stale + ' remains ambiguous regardless of the active pointer', t => {
+    const f = fixture(t, 'A')
+    f.hook('SessionStart')
+    const target = store(f, 'record A')
+    f.hook('SessionStart', { conversationId: 'B' })
+    store(f, 'record B', 'B')
+    const file = join(f.root, 'sessions', stale + '.json')
+    const old = load(f.root, stale)
+    fs.writeFileSync(file, JSON.stringify({ ...old, updatedAt: Date.now() - 301000 }))
+    const before = ['A', 'B'].map(id => load(f.root, id))
+    const results = rpc(f, call(ctx, { action: 'find', query: 'record' }),
+      call(ctx, { action: 'checkpoint', summary: 'unsafe' }), call(ctx, { action: 'disable' }))
+    for (const result of results) {
+      assert.ok(result.isError)
+      assert.match(result.content[0].text, /conversationId/)
+    }
+    assert.deepEqual(['A', 'B'].map(id => load(f.root, id)), before)
+    const [bound] = rpc(f, call(ctx, { action: 'find', query: 'record' }, 'A'))
+    assert.equal(bound.structuredContent.hits[0].target, target)
+  })
+}
+
+test('an empty active window cannot absorb a search for the only populated session', t => {
+  const f = fixture(t, 'A')
+  f.hook('SessionStart')
+  const target = store(f, 'needle')
+  const search = call(ctx, { action: 'find', query: 'needle' })
+  assert.equal(rpc(f, search)[0].structuredContent.hits[0].target, target)
+  f.hook('SessionStart', { conversationId: 'B' })
+  assert.match(rpc(f, search)[0].content[0].text, /conversationId/)
+  f.hook('SessionStart')
+  assert.equal(rpc(f, search)[0].structuredContent.hits[0].target, target)
+})
+
+test('exact checkpoint lookup skips corrupt candidates but unbound writes still fail closed', t => {
+  const f = fixture(t, 'z-owner')
+  f.hook('SessionStart')
+  const [saved] = rpc(f, call(ctx, { action: 'checkpoint', summary: 'verified owner' }))
+  const file = join(f.root, 'sessions', 'a-broken.json')
+  fs.writeFileSync(file, '{')
+  const read = { action: 'read', target: saved.structuredContent.target }
+  const [implicit, preferred, missing, unsafe] = rpc(f, call(ctx, read), call(ctx, read, 'a-broken'),
+    call(ctx, { ...read, target: 'checkpoint:' + '0'.repeat(32) }), call(ctx, { action: 'disable' }))
+  for (const result of [implicit, preferred]) assert.equal(result.structuredContent.summary, 'verified owner')
+  assert.ok(missing.isError)
+  assert.match(unsafe.content[0].text, /conversationId/)
+  assert.equal(f.state().estimators.archiveMisses, 1)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{')
+})
+
+test('20 targeted matches survive an unreadable reader policy and still settle the owner', t => {
+  const f = fixture(t)
+  const target = store(f, 'needle\n'.repeat(22))
+  const file = join(f.root, 'sessions', 'reader.json')
+  fs.writeFileSync(file, '{')
+  const [result] = rpc(f, call(ctx, { action: 'find', target, query: 'needle' }, 'reader'))
+  assert.equal(result.structuredContent.hits.length, 20)
+  assert.equal(result.structuredContent.truncated, true)
+  assert.equal(result.structuredContent.narrowingHint, undefined)
+  assert.equal(f.state().reused, 1)
+  assert.equal(fs.readFileSync(file, 'utf8'), '{')
 })

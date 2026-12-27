@@ -9,7 +9,7 @@ const overview = {
   activeSession: { conversationId: 'alpha', cacheHitRate: 0.983, archivedOutputs: 2,
     promptTokens: 412000, cacheReadTokens: 404996, savedTokens: 1230, thresholdTokens: 3115,
     preset: 'latest', frozen: false, tau: 13.25, offload_q: 0.125, p90: 9200, brakingMargin: 18800,
-    checkpointWarnTokens: 431200 },
+    ceiling: 450000, checkpointWarnTokens: 431200 },
   archives: [{ target, commandCue: 'cat', lines: 22, savedTokens: 1230 }],
   recentSessions: [{ conversationId: 'beta' }],
   checkpoints: [{ target: 'checkpoint:' + '2'.repeat(32), summary: 'Milestone' }]
@@ -59,7 +59,7 @@ for (const conversation of [true, false]) {
     }
     const init = await request('ui/initialize')
     assert.equal(init.params.appInfo.name, 'Live Compact')
-    assert.equal(init.params.appInfo.version, '0.2.3')
+    assert.equal(init.params.appInfo.version, '0.2.4')
     const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
     await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
       hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
@@ -68,6 +68,8 @@ for (const conversation of [true, false]) {
     await send({ method: 'ui/notifications/tool-result', params: { content: [], structuredContent: overview } })
     assert.equal(el('rate').textContent, '98.3%', errors.join('\n'))
     assert.equal(el('prompt').textContent, '412,000')
+    assert.equal(el('ceiling').textContent, '/ 450K')
+    assert.equal(el('pressure').max, 450000)
     assert.match(el('rows').textContent, /ingress:/)
     await send({ method: 'ui/notifications/host-context-changed',
       params: { theme: 'light', styles: { variables: { '--color-text-primary': '#121212' } } } })
@@ -138,8 +140,29 @@ for (const conversation of [true, false]) {
     assert.match(el('rows').textContent, /Milestone/)
     el('session').value = 'beta'
     el('session').dispatchEvent(new w.Event('change'))
-    const args = await inspect('overview', { ...overview, activeSession: { conversationId: 'beta' } })
+    const args = await inspect('overview', { ...overview, activeSession: {
+      conversationId: 'beta', promptTokens: 247000, ceiling: 258000, thresholdTokens: 9000, checkpointWarnTokens: 246000 } })
     assert.equal(args.conversationId, 'beta')
+    assert.equal(el('ceiling').textContent, '/ 258K')
+    assert.equal(el('threshold').textContent, 'Penro · 9,000 tokens')
+    assert.equal(el('watermark').textContent, 'Checkpoint warning at 246,000 tokens')
+    assert.equal(el('pressure').max, 258000)
+    assert.equal(el('pressure').value, 247000)
+    assert.ok(el('pressure').classList.contains('high'))
+    el('refresh').click()
+    await inspect('overview', { ...overview, activeSession: {
+      conversationId: 'beta', promptTokens: 247000, ceiling: 1000000, checkpointWarnTokens: 988000 } })
+    assert.equal(el('ceiling').textContent, '/ 1M')
+    assert.equal(el('pressure').max, 1000000)
+    assert.ok(!el('pressure').classList.contains('high'))
+    el('refresh').click()
+    await inspect('overview', { ...overview, activeSession: {
+      conversationId: 'beta', occupancyValid: false, promptTokens: 256000, ceiling: 258000,
+      checkpointWarnTokens: 246000 } })
+    assert.equal(el('prompt').textContent, '—')
+    assert.equal(el('pressure').value, 0)
+    assert.ok(!el('pressure').classList.contains('high'))
+    assert.match(el('watermark').textContent, /Waiting for post-checkpoint usage/)
     assert.deepEqual(errors, [])
   })
 }

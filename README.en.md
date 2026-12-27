@@ -7,7 +7,7 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.2.3 · Node.js 22+
+and the global view. [中文](README.md) · v0.2.4 · Node.js 22+
 
 ## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
 
@@ -39,7 +39,7 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 con
 
 </details>
 
-## Install v0.2.3
+## Install v0.2.4
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -57,7 +57,7 @@ npx agy-live-compact uninstall
 To install from a source checkout, run `node bin/agy-live-compact.js install`
 at the repository root. The other subcommands work the same way.
 
-The default destination is `~/.gemini/config/plugins/agy-live-compact/`.
+The installer uses the Antigravity user plugin directory by default.
 The CLI leaves `config.json` alone. On Unix a direct checkout in
 `.agents/plugins/agy-live-compact/` also works. Keep the launcher executable.
 For Windows use the installer to generate native Node commands and provide
@@ -66,9 +66,9 @@ Node on PATH and Windows PowerShell.
 All commands accept `--config-dir DIR` and `--data-dir DIR`. Use a dedicated,
 private data directory outside the plugin. Install with an explicit override
 to bind both hooks and MCP to it. Otherwise the host provides `PLUGIN_DATA`
-with `~/.gemini/antigravity/plugin_data/agy-live-compact` as fallback. If the host
+with the standard user plugin data directory as fallback. If the host
 uses another directory, pass it to `stats` or `doctor` with `--data-dir` in a
-separate terminal. Run `install` again to upgrade an unmodified v0.2.2
+separate terminal. Run `install` again to upgrade an unmodified v0.2.3
 installation and keep its data directory. Modified files block replacement and removal. Uninstall preserves data.
 
 **Trust boundary** Enable only in trusted workspaces. Rewriting PreToolUse returns
@@ -88,10 +88,19 @@ preserve existing archives, manual reads, searches and stats.
 The pane calls the app-only `live_compact_app_inspect` directly without a model turn.
 Freeze pauses new wrapping, archiving and warnings. Existing cards, checkpoint
 reads and recovery after native compaction remain available. Run `preset` with
-no argument to inspect settings. The CLI targets the active session unless
-`ANTIGRAVITY_CONVERSATION_ID` selects one explicitly.
+no argument to inspect settings. The CLI displays the active session by default.
+Set `ANTIGRAVITY_CONVERSATION_ID` to select a session explicitly. This is
+required for CLI changes when another session holds data or settings.
 
-New sessions use `AGY_LIVE_COMPACT_PRESET`, then `PENRO_PRESET`, then `latest`.
+An explicit session preset takes priority. Otherwise each hook uses `AGY_LIVE_COMPACT_PRESET`, then `PENRO_PRESET`, then `latest`.
+
+**Upgrading from v0.2.3 to v0.2.4.** v0.2.3 saved the resolved preset without
+`presetSource`. A saved `latest` could be the default or a deliberate choice.
+To preserve user choices, v0.2.4 treats every saved legacy preset as a session
+setting (`presetSource: "session"`). Use the pane, CLI or `configure` to change it.
+Sessions without a saved preset follow the hook environment
+(`presetSource: "environment"`) until you explicitly select a preset, including `latest`.
+
 `vnext` aliases `latest`. The `paper-v1` estimator uses the paper's fold rules.
 `experimental` learns carry time from native compaction intervals and tracks up
 to 256 outstanding trials. A late recall transfers only its remaining weight.
@@ -112,6 +121,11 @@ Open **Live Compact** from the side pane + menu or global view, or call
 `live_compact_app_inspect`. Only an explicit attach action adds a pointer to the
 next message on hosts offering conversation context. Use `live_compact_context`
 with one of the following objects, replacing placeholders with actual IDs.
+Include the exact `conversationId` from the current `<live_compact_notice>` or
+`<penro_directory>`. If another session holds data or settings, searches without
+a target, checkpoint saves, latest-checkpoint reads and controls require an
+explicit session ID. Idle time alone never resolves this ambiguity.
+A complete `checkpoint:<id>` or `ingress:<id>` resolves to its owner.
 
 ```jsonl
 {"action":"configure","preset":"latest","frozen":false}
@@ -141,31 +155,50 @@ Find defaults to 20 original lines and accepts up to 200. With latest or experim
 without an explicit limit adds a `narrowingHint` to the response.
 
 Reading multiple pages or finding matches in the same archive counts as one
-recall per user turn. The policy tracks up to 256 distinct sources per turn,
+recall per user turn. An exact ingress pointer credits its vault owner even if
+another session is active. An explicitly selected reader gets turn-local
+feedback when its session is writable. Only the owner settles the original offload. The policy tracks up to 256 distinct sources per turn,
 including saved checkpoints. Directory and index views, failed lookups and
 empty searches add no feedback.
 
 ## Economics and limits
 
-Below 65% of the 450,000-token window, successful targeted reads with
+The plugin uses the first valid ceiling from `AGY_LIVE_COMPACT_CEILING`,
+`AGY_CLI_AUTO_COMPACT_OVERRIDE`, or the last model sample before the newest
+native checkpoint. The fallback is 450,000 tokens. Explicit limits start at 32,000
+tokens and accept decimal shorthand such as `258K` (258,000) or `1M` (1,000,000).
+Calibration requires a model ID and valid usage of at least 100,000 tokens on
+the final model row before the checkpoint. A model change or a larger prompt
+invalidates it. After a checkpoint or a gap in the 256 KiB transcript scan,
+pressure decisions wait for fresh model usage.
+The dashboard displays the policy recorded by the hook.
+
+Below 65% of the effective ceiling, successful targeted reads with
 `cat`, `sed`, `nl`, `head`, `tail`, `jq`, `awk`, `grep` or `rg` keep up to
 12,000 bytes inline. Mixed commands and failed reads follow the regular policy.
 
 KV hit rate divides cache reads by the latest input plus cache reads.
 Penro Loop v1.2.0 uses model rates, prompt length, the reuse horizon τ and recall
 probability offload_q to set the threshold. Normally a card must pass the measured
-preview cost test. In `latest`, if the prompt plus incoming shell or external MCP
-output reaches 450,000 minus the braking margin, large results can be archived
+preview cost test. In `latest` and `experimental` both cost checks include the cached
+cost of carrying a recalled slice alongside the card. `paper-v1` keeps its original equations.
+Below 65% occupancy, both `latest` and `experimental` reserve a minimum of
+650 preview tokens, one 1,000-token slice of savings and the expected recall
+size (`offload_q × 1,000`, rounded). If the prompt plus incoming shell or external MCP
+output in `latest` reaches the ceiling minus the braking margin, large results can be archived
 before host compaction even when the cost test would keep them inline.
 The size floor and minimum saving of 250 estimated tokens still apply.
-Gemini 4, Helium, Neon orchestrator, GPT-6, DeepSeek V4 and GLM-5 aliases use
-relative estimates when no exact rates are available. The Gemini 2.5 Pro and GPT-5.4
-pricing cliffs at 200K and 272K are independent of the physical warning.
+When exact rates are unavailable the policy uses relative estimates.
+Pricing cliffs at 200K and 272K are independent of the physical warning.
 
-The default warning fires at 450,000 minus the braking margin. Even with a
-custom warning level, checkpoint notices stay quiet below 72%. Each of the last 20
+Warnings use the smaller of the effective ceiling and any valid native
+`AGY_CLI_AUTO_COMPACT_OVERRIDE`. The default warning fires at that limit
+minus the braking margin. It can appear
+mid-turn, at most once per native checkpoint cycle. The archive count badge
+appears only at the start of a turn. Custom warnings stay between 72% and the
+default warning level. For small windows the 72% floor takes priority. Each of the last 20
 positive step deltas is capped at 12,000 tokens. The margin takes the larger
-of twice p90 and the peak, adds 400 and clamps to 12,000–24,000. The pane shows
+of twice p90 and the peak, adds 400 and clamps to 12,000–24,000, capped at 35% of the ceiling. The pane shows
 p90, margin and warning level. Successful file reads and searches train reuse.
 
 PostToolUse checks the sibling `transcript_full.jsonl` for a completed external
@@ -178,7 +211,8 @@ billing depend on the host.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | Threshold floor |
+| AGY_LIVE_COMPACT_CEILING | automatic | Override the plugin's context ceiling |
+| AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | Absolute floor, including under pressure |
 | AGY_LIVE_COMPACT_WARN_TOKENS | dynamic | Warn once per compaction generation |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | Set to 0 to disable user-only offload badges |
 | AGY_LIVE_COMPACT_SKIP_COMMANDS | empty | Extra executable names separated by commas, semicolons or whitespace (e.g. `glab,linear`) |
@@ -187,7 +221,7 @@ To preserve host authentication and plugin shims, `PreToolUse` leaves the entire
 command line unchanged if any stage invokes `gh` (including `gh.cmd`), `gdrive`,
 `gdocs`, `gsheets`, `gslides`, `gmail`, `gcalendar`, `gcal`, `gworkspace`, `gws` or `agy`.
 This also applies to `AGY_ACCOUNT` assignments and scripts invoked under
-`.gemini/config/plugins/` or `.gemini/plugins/`. Names match case-insensitively
+the host plugin directories. Names match case-insensitively
 by basename, ignoring `.exe`, `.cmd`, `.bat`, `.ps1` and `.com`. Set the extra names
 in the host environment before starting Antigravity. The hook inspects literal
 commands, so it cannot resolve aliases or dynamically built names.
@@ -209,5 +243,6 @@ The MCP process can create temporary named pipes in its private data directory.
 It opens no network port. On Unix with compatible Bash builtins, small single-line
 requests can reuse this process with the default data configuration. Large or
 multiline requests, an explicit install-time data override, busy or absent pipes
-use standalone Node. A reply timeout fails open. Cold shell and Node startup
-can exceed 10 ms.
+use standalone Node. Each warm request supplies the caller's settings.
+On timeout, a standalone invocation can deliver an unacknowledged warning.
+Tool completions are never replayed. Cold shell and Node startup can exceed 10 ms.

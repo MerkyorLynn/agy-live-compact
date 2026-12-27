@@ -136,8 +136,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 42vh; overflow
     </article>
     <article>
       <h2>Context Watermark</h2>
-      <strong id="prompt">—</strong> <span class="unit">/ 450K</span>
-      <progress id="pressure" max="450000" value="0" aria-label="Context watermark"></progress>
+      <strong id="prompt">—</strong> <span class="unit" id="ceiling">/ —</span>
+      <progress id="pressure" value="0" aria-label="Context watermark"></progress>
       <small id="threshold">Penro threshold</small>
     </article>
     <article>
@@ -12339,7 +12339,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   };
 
   // plugin.json
-  var version2 = "0.2.3";
+  var version2 = "0.2.4";
 
   // src/ui/app.js
   var app = new JQ({ name: "Live Compact", version: version2 }, {});
@@ -12417,7 +12417,14 @@ container holding the app. Specify either width or maxWidth, and either height o
     put("offload_q", percent(s2.offload_q ?? s2.q ?? 0.1));
     put("p90", number3(s2.p90));
     put("margin", number3(s2.brakingMargin));
-    put("watermark", s2.disabled ? "Automatic offloads, notices and recovery paused" : s2.frozen ? "Archiving and warnings paused" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
+    const current2 = s2.occupancyValid !== false;
+    put("prompt", current2 ? number3(s2.promptTokens) : "—");
+    const limit = s2.ceiling;
+    put("ceiling", "/ " + (!limit ? "—" : limit % 1e6 === 0 ? limit / 1e6 + "M" : limit % 1e3 === 0 ? limit / 1e3 + "K" : number3(limit)));
+    $("pressure").max = limit || 1;
+    $("pressure").value = current2 ? s2.promptTokens || 0 : 0;
+    $("pressure").classList.toggle("high", current2 && s2.promptTokens >= s2.checkpointWarnTokens);
+    put("watermark", s2.disabled ? "Automatic offloads, notices and recovery paused" : s2.frozen ? "Archiving and warnings paused" : !current2 ? "Waiting for post-checkpoint usage" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
     put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens");
   }
   async function configure(settings) {
@@ -12461,9 +12468,6 @@ container holding the app. Specify either width or maxWidth, and either height o
     put("rate", percent(s2.cacheHitRate));
     $("ring").style.setProperty("--hit", percent(s2.cacheHitRate));
     put("cached", number3(s2.cacheReadTokens) + " cached tokens");
-    put("prompt", number3(s2.promptTokens));
-    $("pressure").value = s2.promptTokens || 0;
-    $("pressure").classList.toggle("high", s2.promptTokens >= s2.checkpointWarnTokens);
     put("saved", number3(s2.savedTokens));
     put("bytes", number3(s2.savedBytes) + " bytes total");
     const last = data.archives?.[0];

@@ -1,39 +1,59 @@
 #!/bin/sh
 # An already running MCP server can handle a small hook without Node startup.
 # Only Bash provides the bounded FIFO read used by this optional path.
+unset AGY_LIVE_COMPACT_HOOK_NONCE AGY_LIVE_COMPACT_PIPE_NONCE
 if [ "$#" = 1 ] && [ "$1" = ./src/hook-cli.js ] && [ -n "$BASH_VERSION" ]; then
   root=${PLUGIN_DATA:-"$HOME/.gemini/antigravity/plugin_data/agy-live-compact"}
-  # v2 carries the caller's skip list. Never send new hooks to a pre-upgrade server.
-  skip=${AGY_LIVE_COMPACT_SKIP_COMMANDS//[[:space:]]/,}
-  for lane in "$root"/.hook-v2-*; do
+  for lane in "$root"/.hook-v4-*; do
     [ -d "$lane" ] && [ -O "$lane" ] && [ ! -L "$lane" ] || continue
     [ -p "$lane/in" ] && [ -p "$lane/out" ] || continue
     pid=${lane##*-}
     case "$pid" in ''|*[!0-9]*) continue ;; esac
     kill -0 "$pid" 2>/dev/null || continue
+    # Match hook-pipe.js. A null field explicitly clears a worker default.
+    # Unusual strings requiring JSON escapes take the ordinary Node path.
+    policy='{'
+    for key in AGY_LIVE_COMPACT_CEILING AGY_CLI_AUTO_COMPACT_OVERRIDE \
+        AGY_LIVE_COMPACT_MIN_TOKENS AGY_LIVE_COMPACT_WARN_TOKENS \
+        AGY_LIVE_COMPACT_USER_BADGE AGY_LIVE_COMPACT_PRESET PENRO_PRESET \
+        AGY_LIVE_COMPACT_SKIP_COMMANDS; do
+      value=null
+      if [ "${!key+x}" = x ]; then
+        case "${!key}" in *[[:cntrl:]]*|*'"'*|*'\'*) break 2 ;; esac
+        value='"'${!key}'"'
+      fi
+      policy=$policy'"'$key'":'$value,
+    done
+    policy=${policy%,}'}'
     IFS= read -r -d '' payload || :
     payload=${payload%'
 '}
     # Reserve one lane exclusively. Keep overlong or multiline payloads local.
-    if [ "$((${#payload} + ${#skip}))" -lt 3000 ] && [ "${payload#*'
+    if [ "$((${#payload} + ${#policy}))" -lt 3000 ] && [ "${payload#*'
 '}" = "$payload" ]; then
       set -C
       if printf '' 2>/dev/null > "$lane/busy"; then
         set +C
-        nonce=$$-$RANDOM
+        nonce=$$-$RANDOM$RANDOM
         reply=''
-        if ! printf '%s %s %s\n' "$nonce" "$skip" "$payload" 1<>"$lane/in"; then
-          # The server never acquired this reservation.
-          /bin/rm -f "$lane/busy"
-          printf '{}\n'
-        elif IFS= read -r -t 1 reply <>"$lane/out" && [ "${reply%% *}" = "$nonce" ]; then
+        sent=''
+        if {
+          printf '%s\t%s\t%s\n' "$nonce" "$policy" "$payload" 1<>"$lane/in" &&
+          sent=1 && IFS= read -r -t 1 reply <&3 &&
+          [ "${reply%% *}" = "$nonce" ] && [ "${reply#* }" != "$reply" ] && [ -n "${reply#* }" ]
+        } 3<>"$lane/out"; then
+          reply=${reply#* }
           printf 'done %s\n' "$nonce" 1<>"$lane/in"
-          printf '%s\n' "${reply#* }"
+          if [ "$reply" != cold ]; then
+            printf '%s\n' "$reply"
+            exit 0
+          fi
+        elif [ -n "$sent" ]; then
+          # Only a lost reply is ambiguous. Explicit cold discarded the draft.
+          export AGY_LIVE_COMPACT_PIPE_NONCE="$nonce"
         else
-          # Leave any unread reply and the lock to the server's bounded lease.
-          printf '{}\n'
+          /bin/rm -f "$lane/busy"
         fi
-        exit 0
       fi
       set +C
     fi

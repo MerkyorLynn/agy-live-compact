@@ -13,14 +13,29 @@ export function run(cmd, args, options) {
   assert.equal(p.signal, null)
   return p
 }
+
+// In-process policy checks and child hooks must start with the same defaults,
+// even when npm test is launched inside a configured Antigravity session.
+const isolated = new WeakSet()
+export function resetPolicyEnv(t) {
+  if (isolated.has(t)) return
+  isolated.add(t)
+  const keys = () => Object.keys(process.env).filter(k =>
+    /^(?:AGY_LIVE_COMPACT_.*|AGY_CLI_AUTO_COMPACT_OVERRIDE|PENRO_PRESET|ANTIGRAVITY_CONVERSATION_ID)$/i.test(k))
+  const saved = Object.fromEntries(keys().map(k => [k, process.env[k]]))
+  for (const k of Object.keys(saved)) delete process.env[k]
+  t.after(() => {
+    for (const k of keys()) delete process.env[k]
+    Object.assign(process.env, saved)
+  })
+}
+
 export function fixture(t, conversationId = 'local-session') {
+  resetPolicyEnv(t)
   const base = fs.mkdtempSync(join(tmpdir(), 'compact test-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const root = dataRoot(join(base, 'data'))
   const env = { ...process.env, PLUGIN_DATA: root }
-  for (const k of Object.keys(env)) {
-    if (k.startsWith('AGY_LIVE_COMPACT_') || k === 'PENRO_PRESET' || k === 'ANTIGRAVITY_CONVERSATION_ID') delete env[k]
-  }
   const cwd = join(base, 'work')
   fs.mkdirSync(cwd)
   const input = { conversationId, cwd, modelName: 'gemini-4-carbon-high', workspacePaths: [cwd],

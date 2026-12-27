@@ -6,23 +6,25 @@ const { join } = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { Socket } = require('node:net')
 const { logError } = require('./storage')
-const { handle } = require('./hook-cli')
+const { handle, COLD } = require('./hook-cli')
+const { POLICY_KEYS } = require('./penro-policy')
+const LANE_LEASE_MS = 2000
+const fields = [...POLICY_KEYS, 'AGY_LIVE_COMPACT_SKIP_COMMANDS']
 
 function openLane(root) {
   if (process.platform === 'win32' || !fs.existsSync('/usr/bin/mkfifo')) return () => {}
-  const lane = join(root, '.hook-v2-' + process.pid)
+  const lane = join(root, '.hook-v4-' + process.pid)
   const req = join(lane, 'in'), res = join(lane, 'out')
   const lock = join(lane, 'busy')
-  let input, output, owner, lease, created = false
+  let input, owner, lease, created = false
   function close() {
     clearTimeout(lease)
     owner = undefined
     input?.destroy()
-    if (output !== undefined) { fs.closeSync(output); output = undefined }
     if (created) {
       created = false
       for (const file of [req, res, lock]) {
-        try { fs.unlinkSync(file) } catch { /* no pending request */ }
+        try { fs.rmSync(file) } catch { /* no pending request */ }
       }
       try { fs.rmdirSync(lane) } catch { /* never recursively delete */ }
     }
@@ -31,23 +33,18 @@ function openLane(root) {
     if (owner !== nonce) return
     clearTimeout(lease)
     owner = undefined
-    try { fs.unlinkSync(lock) } catch { close() }
+    try { fs.rmSync(lock) } catch { close() }
   }
-  function expire(nonce, reply) {
-    if (owner !== nonce) return
-    // The server holds the FIFO open. Discard the abandoned reply before
-    // unlocking or the next reader will receive the previous client's nonce.
+  function writeFrame(result) {
+    const body = result === COLD ? 'cold' : JSON.stringify(result)
+    const reply = Buffer.from(owner + ' ' + body + '\n')
+    const fd = fs.openSync(res, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)
     try {
-      let left = reply.length
-      while (left > 0) {
-        const n = fs.readSync(output, reply, 0, left, null)
-        if (!n) break
-        left -= n
-      }
-    } catch (error) {
-      if (error.code !== 'EAGAIN') return close()
+      if (fs.writeSync(fd, reply) !== reply.length) throw Error('Incomplete FIFO reply')
+    } finally {
+      // A close error cannot undo bytes already handed to the kernel.
+      try { fs.closeSync(fd) } catch (error) { logError(root, error) }
     }
-    release(nonce)
   }
   function pipe(path) {
     const fd = fs.openSync(path, fs.constants.O_RDWR | fs.constants.O_NONBLOCK)
@@ -60,7 +57,6 @@ function openLane(root) {
     created = true
     const mk = spawnSync('/usr/bin/mkfifo', ['-m', '600', req, res], { timeout: 1000 })
     if (mk.status !== 0) throw Error('No named pipes')
-    output = fs.openSync(res, fs.constants.O_RDWR | fs.constants.O_NONBLOCK)
     input = pipe(req)
     let pending = ''
     input.setEncoding('utf8').on('data', chunk => {
@@ -74,19 +70,24 @@ function openLane(root) {
           release(line.slice(5))
           continue
         }
-        const match = /^(\d+-\d+) ([^ ]*) ([\s\S]*)$/.exec(line)
+        const match = /^(\d+-\d+)\t([^\t]+)\t([\s\S]*)$/.exec(line)
         if (owner || !match) return close()
         owner = match[1]
         let result = {}
-        try { result = handle(root, JSON.parse(match[3]), { AGY_LIVE_COMPACT_SKIP_COMMANDS: match[2] }) }
-        catch (error) { logError(root, error) }
-        // A duplex Socket on the response FIFO can consume its own writes.
-        const reply = Buffer.from(owner + ' ' + JSON.stringify(result) + '\n')
+        const delivery = { warm: true, nonce: owner }
         try {
-          if (fs.writeSync(output, reply) !== reply.length) return close()
-        } catch { return close() }
-        // The client only waits one second and may exit without acknowledging.
-        lease = setTimeout(expire, 2000, owner, reply).unref()
+          const env = JSON.parse(match[2])
+          if (!fields.every(k => Object.hasOwn(env, k) && (env[k] === null || typeof env[k] === 'string'))) {
+            throw Error('Incomplete hook policy')
+          }
+          result = handle(root, JSON.parse(match[3]), env, delivery)
+        } catch (error) { logError(root, error) }
+        try {
+          writeFrame(result)
+        } catch (error) {
+          if (!['ENXIO', 'EPIPE'].includes(error.code)) logError(root, error)
+        }
+        lease = setTimeout(release, LANE_LEASE_MS, owner).unref()
       }
     })
   } catch { close() }

@@ -78,8 +78,17 @@ function renderPolicy(s) {
   put('offload_q', percent(s.offload_q ?? s.q ?? 0.1))
   put('p90', number(s.p90))
   put('margin', number(s.brakingMargin))
+  const current = s.occupancyValid !== false
+  put('prompt', current ? number(s.promptTokens) : '—')
+  const limit = s.ceiling
+  put('ceiling', '/ ' + (!limit ? '—' : limit % 1000000 === 0 ? limit / 1000000 + 'M' :
+    limit % 1000 === 0 ? limit / 1000 + 'K' : number(limit)))
+  $('pressure').max = limit || 1
+  $('pressure').value = current ? s.promptTokens || 0 : 0
+  $('pressure').classList.toggle('high', current && s.promptTokens >= s.checkpointWarnTokens)
   put('watermark', s.disabled ? 'Automatic offloads, notices and recovery paused' :
     s.frozen ? 'Archiving and warnings paused' :
+    !current ? 'Waiting for post-checkpoint usage' :
     'Checkpoint warning at ' + number(s.checkpointWarnTokens) + ' tokens')
   put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens')
 }
@@ -125,9 +134,6 @@ function render(data) {
   put('rate', percent(s.cacheHitRate))
   $('ring').style.setProperty('--hit', percent(s.cacheHitRate))
   put('cached', number(s.cacheReadTokens) + ' cached tokens')
-  put('prompt', number(s.promptTokens))
-  $('pressure').value = s.promptTokens || 0
-  $('pressure').classList.toggle('high', s.promptTokens >= s.checkpointWarnTokens)
   put('saved', number(s.savedTokens))
   put('bytes', number(s.savedBytes) + ' bytes total')
   const last = data.archives?.[0]

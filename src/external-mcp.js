@@ -92,20 +92,21 @@ function completed(input) {
   } finally { fs.closeSync(fd) }
 }
 
-function offloadExternal(root, id, input) {
+function offloadExternal(root, id, input, env = process.env) {
   if (input.error || input.isError || input.toolCall?.isError || !external(input.toolCall)) return {}
   try {
     const s = snapshot(root, id)
     if (s.disabled || s.frozen) return {}
     const text = completed(input)
     if (!text || !text.isWellFormed() || text.includes('\0') || Buffer.byteLength(text) > RECORD) return {}
+    // The request policy applies only to this result, including the locked recheck.
     if (!s.latestModel || s.latestModel === 'unknown') s.latestModel = input.modelName
-    if (!mayOffload(s, { tokens: tokens(text) })) return {}
+    if (!mayOffload(s, { tokens: tokens(text) }, env)) return {}
     const target = makeTarget()
     const data = Buffer.from(text)
     const { cardText, details } = preview(input.toolCall.name, data, target)
     details.sourceKey = digest(JSON.stringify([input.stepIdx, input.toolCall.name, input.toolCall.id]))
-    if (archive(root, id, target, data, details)) return { overwriteResult: cardText }
+    if (archive(root, id, target, data, details, undefined, undefined, env)) return { overwriteResult: cardText }
   } catch { /* Missing transcript, concurrent rotation or unavailable vault. Keep the host result. */ }
   return {}
 }
