@@ -9,17 +9,7 @@ Long commands and completed external MCP text results get local, verifiable prev
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md) · v0.2.4 · Node.js 22+
 
-## v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
-
-Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription channel), 6 eight-turn backend marathons (276 checks) + 6 WebUniverse frontend tasks (126 checks):
-
-- **Pass rate**: **`401/402` (`99.75%`, `+1` check vs stock `400/402`)** — Backend **`6/6 · 276/276` (100%)**, Frontend `125/126`.
-- **Token reduction**: Total input **`55.73M → 23.59M (-57.66%, -32.13M tokens)`**, uncached input **`3.32M → 1.71M (-48.34%`**; Backend **`-55.13%`**), mean step context **`160.6K → 67.6K (-57.9%)`**, peak context **`404.1K → 283.0K (-30.0%`; heavy backend peaks reduced `76%–78%`)**.
-- **Cache & telemetry**: **`92.74%`** KV cache hit (Backend `93.65%`), `265` archived outputs, `127` recalls, `0` native checkpoints; after concurrent host load subsided, `5-restore` / `6-grid` / `06972` each ran **`10%–19%` faster** than stock.
-
-![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
-
-### v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
+## Latest Benchmark: v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
 
 Antigravity CLI · `gemini-4-neon-xhigh`, paired across both **Native 1M (recommended production window, 306/306)** and **Forced 275K (`override 258K`, 306/306)** (`LongDS-145` judged by `GLM-5.3 Flash temp=0` official XML evaluator; `React-8` verified by official Playwright + Vitest suites):
 
@@ -29,7 +19,17 @@ Antigravity CLI · `gemini-4-neon-xhigh`, paired across both **Native 1M (recomm
 ![AGY Live Compact v0.2.2 Native 1M and 275K Dual-Track Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m-275k.png)
 
 <details>
-<summary>Previous version archive: v0.2.2 Native 1M single-track &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+<summary>Previous version archive: v0.2.2 Native 1M single-track, v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+
+### v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
+
+Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription channel), 6 eight-turn backend marathons (276 checks) + 6 WebUniverse frontend tasks (126 checks):
+
+- **Pass rate**: **`401/402` (`99.75%`, `+1` check vs stock `400/402`)** — Backend **`6/6 · 276/276` (100%)**, Frontend `125/126`.
+- **Token reduction**: Total input **`55.73M → 23.59M (-57.66%, -32.13M tokens)`**, uncached input **`3.32M → 1.71M (-48.34%`**; Backend **`-55.13%`**), mean step context **`160.6K → 67.6K (-57.9%)`**, peak context **`404.1K → 283.0K (-30.0%`; heavy backend peaks reduced `76%–78%`)**.
+- **Cache & telemetry**: **`92.74%`** KV cache hit (Backend `93.65%`), `265` archived outputs, `127` recalls, `0` native checkpoints; after concurrent host load subsided, `5-restore` / `6-grid` / `06972` each ran **`10%–19%` faster** than stock.
+
+![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
 
 ![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
 
