@@ -9,17 +9,25 @@ Long commands and completed external MCP text results get local, verifiable prev
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md) · v0.2.4 · Node.js 22+
 
-## Latest Benchmark: v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
+## Latest Benchmark: v0.2.4 · 275K Constrained-Window LongDS-145 Turnaround (`arXiv:2612.27532` · `gemini-4-neon-xhigh` · 435 Turns)
 
-Antigravity CLI · `gemini-4-neon-xhigh`, paired across both **Native 1M (recommended production window, 306/306)** and **Forced 275K (`override 258K`, 306/306)** (`LongDS-145` judged by `GLM-5.3 Flash temp=0` official XML evaluator; `React-8` verified by official Playwright + Vitest suites):
+Antigravity CLI · `gemini-4-neon-xhigh` · `AGY_CLI_AUTO_COMPACT_OVERRIDE=258K` (single-session 4-project 145-turn benchmark judged by `GLM-5.3 Flash temp=0` official XML evaluator):
 
-- **Native 1M (8/8 clean sweep)**: `LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`** (`food 13 → 23/33`); `React-8` mean **`98.43% → 99.23% (+0.80 pp)`** (flat `99.52%` S1–S7, S8 `95.98% → 97.14%`); total input **`337.54M → 258.94M (-23.29%, saving 78.60M tokens)`**, uncached **`-25.04%`**, output **`-9.30%`**, KV **`97.84%`**, native checkpoints **`170 → 99 (-41.8%)`**, wall time **`-12.75%` (45 min faster)**.
-- **Forced 275K boundary check (transparent disclosure)**: Because Antigravity's native subscription hook is strictly append-only (L1 ingress archiving + MCP recall without in-place L2/L3 history deletion), artificially clamping a 1M model down to 258K causes recalled passages to append to the tail and increases native checkpoints (`11 → 16` on LongDS: `100 → 90/145`, first three projects `24/31/19` vs `25/32/19`, drop isolated to `movies 24 → 16`; `7 → 8` on React-8: S1–S7 `98.1%–99.1%`, S8 `14.6%`). **Takeaway: Always run AGY native hook mode on its native 1M window.**
+- **Decisive accuracy turnaround**: **`90/145 (v0.2.2) → 108/145 (74.48%)`**, beating same-window Stock **`100/145 (+8 tasks / +5.52 pp)`**, surging **`+18 tasks (+12.41 pp)`** over `v0.2.2`, and even surpassing full Native 1M Stock (`97/145`) and `v0.2.2` (`100/145`). Late-session recall dominates: **`earthquakes 35/36 (97.2%, +16 tasks)`** and **`movies 28/34 (+4 vs Stock / +12 vs v0.2.2)`**.
+- **Core architecture fixes verified in live telemetry**: Pre-compaction structured anchors **`0 → 15` (`15/15` = 100% saved before every native compaction)**, disciplined L1 archiving **`77 → 22 (-71.4%)`**, targeted line-range recalls **`0 → 15` (`68.2%` hit rate)**, exact `258,000` ceiling awareness; vs `v0.2.2`, uncached input **`-22.6%` (`5.80M → 4.49M`)**, total input **`-11.8%`**, **`62.6 min` faster**, and **`96.30%`** KV hit (matching Stock `96.32%`).
 
-![AGY Live Compact v0.2.2 Native 1M and 275K Dual-Track Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m-275k.png)
+![AGY Live Compact v0.2.4 275K Constrained-Window LongDS-145 Turnaround](docs/benchmark-agy-v024-275k-longds145.png)
 
 <details>
-<summary>Previous version archive: v0.2.2 Native 1M single-track, v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+<summary>Previous version archive: v0.2.2 Native 1M &amp; 275K Dual-Track (1M 8/8 sweep), v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+
+### v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
+
+Antigravity CLI · `gemini-4-neon-xhigh`, paired across **Native 1M (306/306)** and **Forced 275K (`override 258K`, 306/306)**:
+
+- **Native 1M (8/8 clean sweep)**: `LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`** (`food 13 → 23/33`); `React-8` mean **`98.43% → 99.23% (+0.80 pp)`** (flat `99.52%` S1–S7, S8 `95.98% → 97.14%`); total input **`337.54M → 258.94M (-23.29%, saving 78.60M tokens)`**, uncached **`-25.04%`**, output **`-9.30%`**, KV **`97.84%`**, native checkpoints **`170 → 99 (-41.8%)`**, wall time **`-12.75%` (45 min faster)**.
+
+![AGY Live Compact v0.2.2 Native 1M and 275K Dual-Track Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m-275k.png)
 
 ### v0.2.1 Benchmark (12 Paired FE+BE Tasks · 24 Runs)
 
