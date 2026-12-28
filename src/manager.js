@@ -120,6 +120,28 @@ for (const readme of ['128ce15ae3d2d7ff', '514f2889e4da3f22']) {
   })
 }
 
+// v0.2.4 (ae1bea3) and the benchmark READMEs on main (26ce6b9 and 1a90c3f).
+const v024Digests = {
+  'LICENSE': '99ac8ebcc4f41a90', 'LICENSE-PENRO': 'eaaa06edd7de98ea', 'NOTICE': '06fe967c6d57668c',
+  'assets/logo.svg': '1456f5396ec38f15',
+  'bin/agy-live-compact.js': 'cb95a40a9d761951', 'bin/run-node.sh': 'ac6357c025daf519',
+  'plugin.json': '498663248191d8eb', 'rules/AGENTS.md': '936e623201c5c2cd',
+  'skills/live-compact/SKILL.md': 'bc7cfcec49757023', 'src/context.js': 'da609c5964dec8ef',
+  'src/external-mcp.js': '3c7a8729b15b153a', 'src/hook-cli.js': 'cdf05c5e62cb770a',
+  'src/hook-pipe.js': '85daef9787284d69', 'src/manager.js': '8c1a3e94405968e7',
+  'src/mcp-server.js': '646b8bb0e211f474', 'src/penro-estimators.js': 'de50a2614c3dc806',
+  'src/penro-policy.js': '307868ba9df88be4', 'src/penro-rates.js': 'a7bd4c715a846dd7',
+  'src/penro-read-targets.js': 'cedb2234a4722c8e', 'src/receipts.js': '1bf44c9802d217f0',
+  'src/shadow.js': '4a67c48156388a60', 'src/shell-runner.js': 'f7cb08fd4b4865af',
+  'src/storage.js': '2ad23e4c1f80506d', 'src/structure-view.js': '305d70eca1691905',
+  'src/telemetry.js': '05902b11dc97a080', 'src/ui/app.js': 'be9cb1f309946229',
+  'src/ui/dashboard.html': 'b423cc1bc096d3ed', 'src/ui/template.html': 'b21cff4bc39c1594',
+  'src/ui/theme.css': '727e5fae840af326'
+}
+for (const readme of ['459eff57c94b76ae', 'ffab28af3a93d439', 'beba823a3e88eadf']) {
+  priorReleases.push({ matcher: '*', digests: { ...v024Digests, 'README.md': readme } })
+}
+
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
   const { hooks, mcp } = layout(process.platform, data)

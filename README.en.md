@@ -9,7 +9,20 @@ Long commands and completed external MCP text results get local, verifiable prev
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md) · v0.2.4 · Node.js 22+
 
-## Latest Benchmark: v0.2.4 · 275K Constrained-Window LongDS-145 Turnaround (`arXiv:2612.27532` · `gemini-4-neon-xhigh` · 435 Turns)
+## Native 1M Benchmark · v0.2.2 · 306/306 paired turns completed
+
+Antigravity CLI · `gemini-4-neon-xhigh` · **Native 1M context window** (`arXiv:2612.27532` §4.2, Table 3). Stock and v0.2.2 each completed 145 `LongDS-145` turns in a single session and 8 consecutive `React-8` stages, for 306 turns in total. The official XML evaluator used `GLM-5.3 Flash temp=0` to score `LongDS-145`. Playwright and Vitest verified `React-8`.
+
+- **`LongDS-145` accuracy** rose from `97/145 (66.90%)` to `100/145 (68.97%, +2.07 pp)`, with `food` improving from `13/33` to `23/33`.
+- **`React-8` mean score** rose from `98.43%` to `99.23% (+0.80 pp)`. S1–S7 held at `99.52%`, and S8 improved from `95.98%` to `97.14% (+1.16 pp)`.
+- **Total input −23.3%, uncached −25.0%, and 45 min faster end-to-end**. Total input fell from `337.54M` to `258.94M (-23.29%, saving 78.60M tokens)`, uncached billed input from `7.47M` to `5.60M (-25.04%)`, and output by `9.30%`. The KV cache hit rate reached `97.84%` (`React-8 +0.56 pp`), native checkpoints fell from `170` to `99 (-41.8%)`, and wall time dropped by `2,696 s (-12.75%)`.
+
+![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
+
+<details>
+<summary>Release benchmarks &amp; version archive: v0.2.4 275K Constrained-Window Turnaround (108/145, +8 vs Stock), v0.2.2 1M+275K Dual-Track, v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
+
+### v0.2.4 · 275K Constrained-Window LongDS-145 Turnaround (`arXiv:2612.27532` · `gemini-4-neon-xhigh` · 435 Turns)
 
 Antigravity CLI · `gemini-4-neon-xhigh` · `AGY_CLI_AUTO_COMPACT_OVERRIDE=258K` (single-session 4-project 145-turn benchmark judged by `GLM-5.3 Flash temp=0` official XML evaluator):
 
@@ -18,14 +31,9 @@ Antigravity CLI · `gemini-4-neon-xhigh` · `AGY_CLI_AUTO_COMPACT_OVERRIDE=258K`
 
 ![AGY Live Compact v0.2.4 275K Constrained-Window LongDS-145 Turnaround](docs/benchmark-agy-v024-275k-longds145.png)
 
-<details>
-<summary>Previous version archive: v0.2.2 Native 1M &amp; 275K Dual-Track (1M 8/8 sweep), v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
-
-### v0.2.2 Paper §4.2 Dual-Track Long-Horizon Benchmark (`arXiv:2612.27532` Table 3 · `gemini-4-neon-xhigh` · 612/612 Complete)
+### v0.2.2 Paper §4.2 Dual-Track Benchmark (Native 1M &amp; Forced 275K · 612/612 Complete)
 
 Antigravity CLI · `gemini-4-neon-xhigh`, paired across **Native 1M (306/306)** and **Forced 275K (`override 258K`, 306/306)**:
-
-- **Native 1M (8/8 clean sweep)**: `LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`** (`food 13 → 23/33`); `React-8` mean **`98.43% → 99.23% (+0.80 pp)`** (flat `99.52%` S1–S7, S8 `95.98% → 97.14%`); total input **`337.54M → 258.94M (-23.29%, saving 78.60M tokens)`**, uncached **`-25.04%`**, output **`-9.30%`**, KV **`97.84%`**, native checkpoints **`170 → 99 (-41.8%)`**, wall time **`-12.75%` (45 min faster)**.
 
 ![AGY Live Compact v0.2.2 Native 1M and 275K Dual-Track Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m-275k.png)
 
@@ -39,7 +47,7 @@ Google Antigravity CLI `1.6.4` · `gemini-helium-high` (official subscription ch
 
 ![AGY Live Compact v0.2.1 Frontend + Backend Paired Benchmark](docs/benchmark-agy-v021-fe-be.png)
 
-![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
+### v0.2.1 Paper §4.1 Benchmark (206/206 Complete)
 
 Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 continuous turns) + Multi-step SWE (9 stages): Overall **`64/103 (62.14%) → 77/103 (74.76%, +12.62 pp)`**, LongDS total input **`-12.34%`**, uncached **`-16.76%`**, KV **`96.74% → 96.85%`**.
 

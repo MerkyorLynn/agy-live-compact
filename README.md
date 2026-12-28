@@ -10,7 +10,20 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 
 [English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.2.4 · Node.js 22+
 
-## 最新实测基准：v0.2.4 · 275K 强压窗 LongDS-145 逆转实测（arXiv:2612.27532 · `gemini-4-neon-xhigh` · 三臂 435 轮完赛）
+## 原生 1M 实测基准 · v0.2.2 · 306/306 轮完赛（双赛道全胜）
+
+Antigravity CLI · `gemini-4-neon-xhigh` · **原生 1M 上下文窗口**（`arXiv:2612.27532` §4.2 表 3）。原版和 v0.2.2 各自完成了 `LongDS-145` 单会话 145 轮和 `React-8` 连续 8 个阶段，合计 306 轮。`LongDS-145` 由 `GLM-5.3 Flash temp=0` 按官方 XML 规则评分，`React-8` 由 Playwright 和 Vitest 验证。
+
+- **`LongDS-145` 准确率** 从 `97/145 (66.90%)` 提升至 `100/145 (68.97%, +2.07 pp)`，其中 `food` 从 `13/33` 提升至 `23/33`。
+- **`React-8` 连续均分** 从 `98.43%` 提升至 `99.23% (+0.80 pp)`。S1–S7 均为 `99.52%`，S8 从 `95.98%` 提升至 `97.14% (+1.16 pp)`。
+- **总输入直降 23.3% / 未缓存 −25.0%，端到端快 45 分钟**。总输入 `337.54M → 258.94M (-23.29%，净省 7,860 万 Token)`，未缓存计费输入 `7.47M → 5.60M (-25.04%)`，输出 `-9.30%`。KV 缓存命中率为 `97.84%`（React-8 `+0.56 pp`），原生检查点 `170 → 99 (-41.8%)`，总耗时缩短 `2,696 秒 (-12.75%)`。
+
+![AGY Live Compact v0.2.2 原生 1M 论文 §4.2 基准全量实测](docs/benchmark-agy-v022-paper-1m.png)
+
+<details>
+<summary>版本更新实测与历史归档：v0.2.4 275K 强压窗逆转（108/145，反超原版 +8 题）、v0.2.2 1M+275K 双轨对照、v0.2.1 前后端 12 题（−57.7% 输入）&amp; v0.2.1 论文 §4.1（206/206）</summary>
+
+### v0.2.4 · 275K 强压窗 LongDS-145 逆转实测（arXiv:2612.27532 · `gemini-4-neon-xhigh` · 三臂 435 轮完赛）
 
 Antigravity CLI · `gemini-4-neon-xhigh` · `AGY_CLI_AUTO_COMPACT_OVERRIDE=258K` 强压窗（单会话 4 项目连续 145 轮，由独立零温裁判 `GLM-5.3 Flash temp=0` 官方 XML 终判）：
 
@@ -19,14 +32,9 @@ Antigravity CLI · `gemini-4-neon-xhigh` · `AGY_CLI_AUTO_COMPACT_OVERRIDE=258K`
 
 ![AGY Live Compact v0.2.4 275K 强压窗 LongDS-145 逆转实测](docs/benchmark-agy-v024-275k-longds145.png)
 
-<details>
-<summary>历史版本归档：v0.2.2 原生 1M &amp; 275K 双轨（1M 8 项全胜）、v0.2.1 前后端 12 题（−57.7% 输入）&amp; v0.2.1 论文 §4.1（206/206）</summary>
-
-### v0.2.2 论文 §4.2 双轨长程基准（arXiv:2612.27532 Table 3 · `gemini-4-neon-xhigh` · 612/612 完赛）
+### v0.2.2 论文 §4.2 双轨长程基准（原生 1M &amp; 275K 强压对照 · 612/612 完赛）
 
 Antigravity CLI · `gemini-4-neon-xhigh`，覆盖 **原生 1M 窗口（306/306）** 与 **275K 强压对照（`override 258K`，306/306）** 双轨全量配对审计：
-
-- **原生 1M 主赛道 8 项全胜**：`LongDS-145` **`97/145 (66.90%) → 100/145 (68.97%, +2.07 pp)`**（`food 13 → 23/33`）；`React-8` 均分 **`98.43% → 99.23% (+0.80 pp)`**（S1–S7 全程 `99.52%` 零衰减，S8 `95.98% → 97.14%`）；总输入 **`337.54M → 258.94M (-23.29%，省 7,860 万)`**、未缓存 **`-25.04%`**、输出 **`-9.30%`**、KV 命中 **`97.84%`**、原生检查点 **`170 → 99 (-41.8%)`**、墙钟提速 **`-12.75%`（快 45 分钟）**。
 
 ![AGY Live Compact v0.2.2 原生 1M 与 275K 双轨论文对齐长程基准实测对比](docs/benchmark-agy-v022-paper-1m-275k.png)
 
@@ -40,7 +48,7 @@ Google Antigravity CLI `1.6.4` · `gemini-helium-high`（官方订阅通道）�
 
 ![AGY Live Compact v0.2.1 前后端 12 题成对实测对比](docs/benchmark-agy-v021-fe-be.png)
 
-![AGY Live Compact v0.2.2 原生 1M 论文对齐长程基准实测对比](docs/benchmark-agy-v022-paper-1m.png)
+### v0.2.1 论文 §4.1 长程基准（206/206 完赛）
 
 Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通道），LongDS-Bench v1.1 Lite（3 域 94 轮连续分析）+ Multi-step SWE（`css-layout` 5 阶段 + `react-19` 4 阶段），共 206 场全量官方复核对局：
 

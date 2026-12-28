@@ -162,11 +162,13 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
 })
 
 for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c',
-  'v0.2.3', 'f16baf92db9546bf3e922677044d2de4f88961f8']) {
+  'v0.2.3', 'f16baf92db9546bf3e922677044d2de4f88961f8',
+  'v0.2.4', '26ce6b93c351104030d6ed80008a130fdae471b1', '1a90c3f1ee41ff955db9b8d0f3d8d78d3b324841']) {
   test('verified upgrade from ' + revision + ' rejects changes and preserves the vault', t => {
     const { plugin, cli, invoke, root } = setup(t)
     const tagged = run('git', ['rev-parse', '--verify', revision + '^{commit}'])
     if (tagged.status !== 0) return t.skip(revision + ' not present in shallow checkout')
+    if (revision === 'v0.2.4') assert.equal(tagged.stdout.trim(), 'ae1bea3015f66428da77493cc6d24f752a39a74c')
     const data = join(root, 'prior vault')
     const { hooks, mcp } = layout(process.platform, data)
     for (const path of paths) {
@@ -178,16 +180,23 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
     }
     fs.mkdirSync(data)
     fs.writeFileSync(join(data, 'keep'), 'unchanged')
-    fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks))
-    fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp))
+    fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks, null, 2) + '\n')
+    fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp, null, 2) + '\n')
     for (const rel of ['src/manager.js', 'src/shell-runner.js', 'README.md']) {
       const file = join(plugin, rel)
       const original = fs.readFileSync(file)
       fs.appendFileSync(file, '\n')
-      assert.equal(invoke('install').status, 1)
+      assert.equal(invoke('install').status, 1, rel)
+      assert.equal(invoke('uninstall').status, 1, rel)
       assert.equal(fs.statSync(file).size, original.length + 1)
       fs.writeFileSync(file, original)
     }
+    // Exercise direct removal of the prior bundle before upgrading an identical copy.
+    const prior = join(root, 'prior plugin')
+    fs.cpSync(plugin, prior, { recursive: true })
+    assert.deepEqual(cli('uninstall'), { changed: true, dataPreserved: true })
+    assert.ok(!fs.existsSync(plugin))
+    fs.renameSync(prior, plugin)
     if (revision === 'v0.2.2') {
       // Fail only the staged -> live rename. The previous tree must be restored.
       const rename = fs.renameSync
@@ -240,18 +249,33 @@ test('session disable and enable remain credited to v0.2.2 only', () => {
   assert.match(sections[0], /^\[0\.2\.2\]/)
 })
 
-test('both upgrade guides describe preset provenance and retain the five public PNG embeds', () => {
+function pngEmbeds(text) {
+  const images = /<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["'][^>]*>|!\[[^\]\n]*\]\(\s*([^\s)]+)\s*\)/gi
+  return Array.from(text.matchAll(images), ([, html, markdown]) => html ?? markdown)
+    .filter(src => /\.png$/i.test(src))
+}
+
+test('both upgrade guides describe preset provenance and retain the six public PNG embeds', () => {
+  const pngs = [
+    'docs/penro-v120-parity-matrix.png',
+    'docs/benchmark-agy-v022-paper-1m.png',
+    'docs/benchmark-agy-v024-275k-longds145.png',
+    'docs/benchmark-agy-v022-paper-1m-275k.png',
+    'docs/benchmark-agy-v021-fe-be.png',
+    'docs/benchmark-agy-v021-paper-swe-longds.png'
+  ]
   for (const file of ['README.md', 'README.en.md']) {
     const text = fs.readFileSync(file, 'utf8')
     assert.match(text, /v0\.2\.3.*v0\.2\.4/)
     assert.match(text, /presetSource: "session"/)
     assert.match(text, /presetSource: "environment"/)
-    assert.deepEqual(text.match(/docs\/[\w-]+\.png/g), [
-      'docs/penro-v120-parity-matrix.png',
-      'docs/benchmark-agy-v021-fe-be.png',
-      'docs/benchmark-agy-v022-paper-1m-275k.png',
-      'docs/benchmark-agy-v022-paper-1m.png',
-      'docs/benchmark-agy-v021-paper-swe-longds.png'
-    ])
+    assert.deepEqual(pngEmbeds(text), pngs, file)
+    const archive = text.match(/<details>([\s\S]*?)<\/details>/i)
+    assert.ok(archive, file + ' benchmark archive')
+    const hero = text.slice(0, archive.index)
+    assert.doesNotMatch(hero, /275K/i, file)
+    assert.deepEqual(pngEmbeds(hero), pngs.slice(0, 2), file + ' Native 1M hero')
+    assert.deepEqual(pngEmbeds(archive[1]), pngs.slice(2), file + ' archived charts')
   }
+  for (const png of pngs) assert.ok(fs.statSync(png).isFile(), png)
 })
