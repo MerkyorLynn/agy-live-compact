@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
-import { resetPolicyEnv } from './support.mjs'
+import { basename, dirname, join } from 'node:path'
+import { resetPolicyEnv, win } from './support.mjs'
 
 test.beforeEach(resetPolicyEnv)
 
@@ -13,32 +13,59 @@ test.beforeEach(resetPolicyEnv)
 const require = createRequire(import.meta.url)
 const childProcess = require('node:child_process')
 const user = 'S-1-5-21-101-202-303-1001'
-const administrators = 'S-1-5-32-544'
-const users = 'S-1-5-32-545'
-const grant = { sid: user, flags: 3, type: 0, mask: 0x12019f } // no WRITE_DAC
-const good = { user, admin: false, owner: user, protected: true, rules: [grant, { ...grant, sid: 'S-1-5-18' }] }
+const grant = (rights = 'FA', flags = 'OICI', trustee = user) => `(A;${flags};${rights};;;${trustee})`
+const good = 'D:P' + grant()
+const readOnly = { readOnly: true }
 
-function windows(t, inspect, mutate) {
+function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), "private ' [directory]-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const calls = []
   const denied = () => { throw Error('ERROR_ACCESS_DENIED ' + root + ' ' + user) }
-  t.mock.method(childProcess, 'execFileSync', (exe, args, options) => {
-    const command = basename(exe)
-    calls.push(command)
-    assert.equal(options.timeout, 15000)
-    if (command === 'whoami.exe') return '"user","' + user + '"'
-    if (command === 'powershell.exe') {
-      assert.deepEqual(args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
-      const script = Buffer.from(args.at(-1), 'base64').toString('utf16le')
-      assert.ok(script.includes('GetAccessControl($env:AGY_ACL_PATH'))
-      assert.match(script, /admin = .*\.IsInRole\(.*::Administrator\)/)
-      assert.ok(!script.includes(root))
-      return JSON.stringify(inspect(options.env.AGY_ACL_PATH))
+  const exec = t.mock.method(childProcess, 'execFileSync', (exe, args) => {
+    const [path, action, file] = args
+    if (basename(exe) === 'whoami.exe') {
+      calls.push('whoami')
+      return whoami ? whoami() : `"host\\user","${sid}"\r\n`
     }
-    assert.equal(command, 'icacls.exe')
-    assert.deepEqual(args.slice(1), ['/inheritance:r', '/grant:r', '*' + user + ':(OI)(CI)F'])
-    return (mutate ?? denied)(args[0])
+    calls.push(action)
+    if (action === '/save') {
+      const acl = inspect(path, file)
+      if (acl !== undefined) fs.writeFileSync(file, Buffer.isBuffer(acl) ? acl :
+        Buffer.from(`\uFEFF${basename(path)}\r\n${acl}\r\n`, 'utf16le'))
+      return ''
+    }
+    if (action === '/findsid') return find(file)
+    return (mutate ?? denied)(path)
+  })
+  // Check outside the mock so storage's error sanitization can't swallow
+  // assertion failures on negative paths.
+  t.after(() => {
+    const files = new Set()
+    for (const { arguments: [exe, args, options] } of exec.mock.calls) {
+      assert.equal(options.timeout, 15000)
+      assert.equal(options.windowsHide, true)
+      if (basename(exe) === 'whoami.exe') {
+        assert.deepEqual(args, ['/user', '/fo', 'csv', '/nh'])
+        continue
+      }
+      assert.equal(basename(exe), 'icacls.exe')
+      const [path, action, file] = args
+      assert.ok(path === root || dirname(path) === root)
+      if (action === '/save') {
+        assert.equal(args.length, 3)
+        assert.equal(dirname(file), tmpdir())
+        assert.match(basename(file), /^agy-acl-[\da-f-]{36}\.sddl$/)
+        assert.ok(!files.has(file))
+        files.add(file)
+        assert.ok(!fs.existsSync(file))
+      } else if (action === '/findsid') {
+        assert.equal(args.length, 3)
+        assert.ok(find)
+      } else {
+        assert.deepEqual(args.slice(1), ['/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'])
+      }
+    }
   })
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
   try {
@@ -57,7 +84,19 @@ function windows(t, inspect, mutate) {
 }
 
 const sanitized = error => error.message === 'Cannot verify private Windows permissions' &&
-  !error.stack.includes(user) && !error.stack.includes('private \' [directory]')
+  !/S-1-\d+-|private ' \[directory\]|agy-acl-/.test(error.stack) &&
+  !error.path && !error.cause && !error.stdout && !error.stderr
+
+if (win) test('native Windows verifies an icacls grant on creation and on read-only reuse', t => {
+  const storage = require('../src/storage')
+  const base = fs.mkdtempSync(join(tmpdir(), 'agy native acl-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const root = join(base, "private ' [directory]")
+  assert.equal(storage.dataRoot(root), root)
+  assert.equal(storage.privateDirectory(root), true)
+  assert.equal(storage.dataRoot(root, readOnly), root)
+  assert.deepEqual(fs.readdirSync(root), [])
+})
 
 test('cold stats reads protected Windows data without WRITE_DAC and revalidates later accesses', t => {
   const { root, calls, storage, stats } = windows(t, () => good)
@@ -70,76 +109,66 @@ test('cold stats reads protected Windows data without WRITE_DAC and revalidates 
   assert.equal(storage.directory(root, true), root)
   assert.equal(storage.directory(dir), dir)
   storage.atomic(join(dir, 'inherited'), 'ok')
-  assert.deepEqual(calls, Array(6).fill('powershell.exe'))
+  assert.deepEqual(calls, ['whoami', ...Array(6).fill('/save')])
   calls.length = 0
   fs.renameSync(dir, dir + '-retired')
   fs.mkdirSync(dir)
   storage.directory(dir)
-  assert.deepEqual(calls, ['powershell.exe'])
+  assert.deepEqual(calls, ['/save'])
 })
 
-test('Windows checks changed ACLs on the same directory on the very next MCP request', t => {
-  let changedPath, changedAcl
-  const { root, storage, request, calls } = windows(t, path => path === changedPath ? changedAcl : good)
+test('Windows checks for new foreign grants on the very next MCP request', t => {
+  let changedPath
+  const { root, request, calls } = windows(t, path => path === changedPath ? good + grant('FR', '', 'WD') : good)
   const dir = join(root, 'sessions')
   fs.mkdirSync(dir)
   fs.writeFileSync(join(dir, 'one.json'), '{"conversationId":"one","calls":42}')
   for (const path of [root, dir]) {
-    for (const change of [{ owner: 'S-1-5-21-1-2-3-4' }, { rules: [...good.rules, { ...grant, sid: 'S-1-1-0' }] }]) {
-      changedPath = undefined
-      assert.equal(request().structuredContent.activeSession.calls, 42)
-      storage.directory(path)
-      changedPath = path
-      changedAcl = { ...good, ...change }
-      const denied = request()
-      assert.equal(denied.isError, true)
-      assert.equal(denied.content[0].text, 'Cannot verify private Windows permissions')
-      assert.ok(calls.splice(0).every(c => c === 'powershell.exe'))
-      assert.throws(() => storage.directory(path), sanitized)
-      assert.deepEqual(calls.splice(0), change.owner ? ['powershell.exe'] : ['powershell.exe', 'icacls.exe'])
-    }
+    changedPath = undefined
+    assert.equal(request().structuredContent.activeSession.calls, 42)
+    assert.deepEqual(calls.splice(0), path === root ? ['whoami', '/save', '/save'] : ['/save', '/save'])
+    changedPath = path
+    const denied = request()
+    assert.equal(denied.isError, true)
+    assert.equal(denied.content[0].text, 'Cannot verify private Windows permissions')
+    assert.deepEqual(calls.splice(0), path === root ? ['/save'] : ['/save', '/save'])
   }
 })
 
-test('an elevated admin can tighten an existing Administrators-owned Windows temp directory', t => {
-  let acl = { ...good, admin: true, owner: administrators, protected: false,
-    rules: [{ ...grant, sid: users, flags: 19 }] }
-  const { root, calls, storage } = windows(t, () => acl, path => {
-    assert.equal(path, root)
-    acl = { ...acl, protected: true, rules: [{ ...grant, mask: 0x1f01ff }] }
-  })
-  assert.throws(() => storage.dataRoot(root, { readOnly: true }), sanitized)
-  assert.deepEqual(calls.splice(0), ['powershell.exe'])
+test('Windows only tightens unsafe ACLs on write and verifies each repair', t => {
+  let acl = good
+  const { root, calls, storage } = windows(t, () => acl, () => { acl = good })
   assert.equal(storage.dataRoot(root), root)
-  assert.deepEqual(calls, ['powershell.exe', 'icacls.exe', 'powershell.exe'])
-})
-
-test('Windows rejects untrusted owners without attempting to change their permissions', t => {
-  let acl
-  const { root, calls, storage } = windows(t, () => acl)
-  for (const change of [{ owner: administrators, admin: false }, { owner: administrators, admin: 'true' },
-    { owner: users, admin: true }, { owner: 'S-1-5-21-1-2-3-4', admin: true }]) {
-    acl = { ...good, ...change }
-    assert.throws(() => storage.directory(root), sanitized)
-    assert.deepEqual(calls.splice(0), ['powershell.exe'])
+  assert.deepEqual(calls.splice(0), ['whoami', '/save'])
+  for (const unsafe of ['D:' + grant(), 'D:P' + grant('FA', 'OICIID'), good + grant('FR', '', 'BU')]) {
+    acl = unsafe
+    assert.equal(storage.privateDirectory(root), false)
+    assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+    assert.deepEqual(calls.splice(0), ['/save', '/save'])
+    assert.equal(storage.dataRoot(root), root)
+    assert.deepEqual(calls.splice(0), ['/save', '/inheritance:r', '/save'])
+    assert.equal(storage.dataRoot(root), root)
+    assert.deepEqual(calls.splice(0), ['/save'])
   }
 })
 
-test('Windows rejects explicit group grants on read and when they survive a repair', t => {
-  let acl
+test('Windows rejects foreign trustees even when they survive a successful grant', t => {
+  let acl = good
   const { root, calls, storage } = windows(t, () => acl, () => {})
-  for (const sid of [users, administrators]) {
-    acl = { ...good, admin: true, rules: [...good.rules, { ...grant, sid }] }
-    assert.throws(() => storage.directory(root, false, { readOnly: true }), sanitized)
-    assert.deepEqual(calls.splice(0), ['powershell.exe'])
-    assert.throws(() => storage.directory(root), sanitized)
-    assert.deepEqual(calls.splice(0), ['powershell.exe', 'icacls.exe', 'powershell.exe'])
+  assert.equal(storage.dataRoot(root), root)
+  assert.deepEqual(calls.splice(0), ['whoami', '/save'])
+  for (const trustee of ['BU', 'BA', 'WD', 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-1-0', 'S-1-5-21-1-2-3-4', 'LA']) {
+    acl = good + grant('FR', 'OICIIO', trustee)
+    assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+    assert.deepEqual(calls.splice(0), ['/save'])
+    assert.throws(() => storage.dataRoot(root), sanitized)
+    assert.deepEqual(calls.splice(0), ['/save', '/inheritance:r', '/save'])
   }
 })
 
 test('read-only Windows grants suffice for stats and dashboard inspection but not writes', t => {
-  const readOnly = { ...good, rules: [{ ...grant, type: 1, mask: 0x40002 }, { ...grant, mask: 0x120089 }] }
-  const { root, storage, stats, request, calls } = windows(t, () => readOnly)
+  const acl = `D:P(D;;WD;;;${user})` + grant('FR', '') + grant('FR', 'OICIIO')
+  const { root, storage, stats, request, calls } = windows(t, () => acl)
   const dir = join(root, 'sessions')
   fs.mkdirSync(dir)
   const file = join(dir, 'one.json')
@@ -148,75 +177,22 @@ test('read-only Windows grants suffice for stats and dashboard inspection but no
   assert.equal(stats().activeSession.calls, 42)
   assert.equal(request().structuredContent.activeSession.calls, 42)
   assert.equal(request('stats').structuredContent.calls, 42)
-  assert.deepEqual(calls, Array(6).fill('powershell.exe'))
+  assert.deepEqual(calls, ['whoami', ...Array(6).fill('/save')])
   assert.equal(request('disable').isError, true)
   assert.throws(() => storage.update(root, 'one', s => { s.calls++ }), sanitized)
   assert.equal(fs.readFileSync(file, 'utf8'), original)
 })
 
-test('Windows rejects an insecure directory when WRITE_DAC is denied and never caches that result', t => {
-  let acl
-  const { root, calls, stats } = windows(t, () => acl)
-  for (const change of [{ protected: false }, { owner: 'S-1-5-21-1-2-3-4' }, { rules: [] },
-    { rules: [grant, { ...grant, sid: 'S-1-1-0' }] }, { rules: [{ ...grant, flags: 0 }] },
-    { rules: [{ ...grant, flags: 19 }] }, { rules: [{ ...grant, type: 1 }] }]) {
-    acl = { ...good, ...change }
-    assert.throws(stats, sanitized)
-    assert.deepEqual(calls.splice(0), ['powershell.exe'])
-  }
-  acl = good
-  assert.deepEqual(stats().recentSessions, [])
-  assert.deepEqual(calls, ['powershell.exe'])
-})
-
-test('Windows creates and rechecks new directories, including after a failed repair', t => {
-  let secure = false
-  const { root, calls, storage } = windows(t, () => ({ ...good, protected: secure }), () => {})
-  assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls.splice(0), ['powershell.exe', 'icacls.exe', 'powershell.exe'])
-  secure = true
-  const child = join(root, 'custom')
-  assert.equal(storage.dataRoot(child), child)
-  assert.deepEqual(calls.splice(0), ['icacls.exe', 'powershell.exe'])
-  storage.dataRoot(child)
-  assert.deepEqual(calls, ['powershell.exe'])
-})
-
-test('Windows does not trust an unreadable DACL or a failed post-write readback', t => {
-  let readable = false
-  const { root, calls, storage } = windows(t, path => {
-    if (!readable) throw Error('read failure ' + path + user)
-    return { ...good, protected: false }
-  }, () => { readable = false })
-  assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls.splice(0), ['powershell.exe'])
-  readable = true
-  assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls, ['powershell.exe', 'icacls.exe', 'powershell.exe'])
-})
-
-test('Windows re-reads the DACL after a successful change and on the next access', t => {
-  let acl = { ...good, protected: false }
-  const { root, calls, storage } = windows(t, () => acl, () => { acl = good })
-  storage.directory(root)
-  storage.directory(root)
-  assert.deepEqual(calls, ['powershell.exe', 'icacls.exe', 'powershell.exe', 'powershell.exe'])
-})
-
-test('a newly created Windows data root must be tightened and verified even on a cold start', t => {
+test('Windows secures a new data root before its first readback and checks it on reuse', t => {
   const { root, storage, calls } = windows(t, () => good, () => {})
   const child = join(root, 'first use')
-  storage.dataRoot(child)
-  assert.deepEqual(calls, ['whoami.exe', 'icacls.exe', 'powershell.exe'])
-})
-
-test('split Windows grants and a WRITE_DAC denial still allow read-only reuse', t => {
-  const { root, calls, storage } = windows(t, () => ({ ...good, rules: [
-    { ...grant, flags: 0, type: 1, mask: 0x40000 },
-    { ...grant, flags: 0 }, { ...grant, flags: 11 }
-  ] }))
-  assert.equal(storage.dataRoot(root), root)
-  assert.deepEqual(calls, ['powershell.exe'])
+  storage.dataRoot(child, readOnly)
+  assert.ok(!fs.existsSync(child))
+  assert.deepEqual(calls, [])
+  assert.equal(storage.dataRoot(child), child)
+  assert.deepEqual(calls.splice(0), ['whoami', '/inheritance:r', '/save'])
+  assert.equal(storage.dataRoot(child), child)
+  assert.deepEqual(calls, ['/save'])
 })
 
 test('Windows metadata access denial does not reveal the directory in stats errors', t => {
@@ -228,4 +204,145 @@ test('Windows metadata access denial does not reveal the directory in stats erro
   })
   assert.throws(stats, sanitized)
   assert.deepEqual(calls, [])
+})
+
+test('Windows decodes UTF-16LE with or without BOM and UTF-8, isolating the protected DACL', t => {
+  let data
+  const { root, storage, calls } = windows(t, () => data)
+  const text = 'D:\\目录\\test\r\nO:SYG:SYD:PAI' + grant('0x1f01ff', 'CIOI') +
+    grant('FA', 'OICI', 'SY') + 'S:(AU;SAFA;WDWOSD;;;WD)\r\n'
+  for (const encoding of ['utf16le', 'utf8']) {
+    for (const bom of ['', '\uFEFF']) {
+      data = Buffer.from(bom + text, encoding)
+      assert.equal(storage.dataRoot(root), root)
+    }
+  }
+  assert.deepEqual(calls, ['whoami', '/save', '/save', '/save', '/save'])
+})
+
+test('Windows combines symbolic and numeric file rights across all three scopes', t => {
+  let acl
+  const { root, storage } = windows(t, () => acl)
+  for (const rights of ['FA', 'GA', '0x001F01FF', 'FRFWFX', 'GRGWGX', 'RCCCDC', '0x20003']) {
+    acl = 'D:P' + grant(rights)
+    assert.equal(storage.privateDirectory(root), true, rights)
+  }
+  acl = 'D:P' + grant('RC') + grant('CCDC', '') + grant('0x3', 'OIIO') + grant('CCDC', 'CIIO')
+  assert.equal(storage.privateDirectory(root), true)
+  for (const rights of ['FR', 'GR', '0x1200a9', 'RCCC']) {
+    acl = 'D:P' + grant(rights)
+    assert.equal(storage.privateDirectory(root, readOnly), true, rights)
+    assert.equal(storage.privateDirectory(root), false, rights)
+  }
+  for (const entry of [grant('FA', ''), grant('FA', 'OI'), grant('FA', 'CI'), grant('FA', 'OICIIO'),
+    grant('FA', 'OICI', 'SY'), grant('FA', 'OICI', 'S-1-5-18'), grant('CCDC'), grant('GW'), grant('FX')]) {
+    acl = 'D:P' + entry
+    assert.equal(storage.privateDirectory(root, readOnly), false, entry)
+  }
+})
+
+test('Windows denies required bits even alongside full grants and ignores only unrelated denials', t => {
+  let acl
+  const { root, storage, calls } = windows(t, () => acl)
+  const deny = (rights, trustee = user) => `D:P(D;;${rights};;;${trustee})` + grant()
+  for (const rights of ['WD', '0x40000', 'WDWOSDLCSWRPWPDTLOCR']) {
+    acl = deny(rights)
+    assert.equal(storage.dataRoot(root), root)
+  }
+  acl = deny('0x40002')
+  assert.equal(storage.dataRoot(root, readOnly), root)
+  assert.equal(storage.privateDirectory(root), false)
+  for (const entry of [deny('RC'), deny('CC'), deny('0x20001'), deny('FR', 'SY'), deny('WD', 'WD')]) {
+    acl = entry
+    assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+  }
+  assert.ok(!calls.includes('/inheritance:r'))
+})
+
+test('Windows parses every ACE strictly, including entries following a complete grant', t => {
+  let acl
+  const { root, storage, calls } = windows(t, () => acl)
+  for (const invalid of [
+    'trailing', '(', ')', '()', '((A;;FR;;;SY))', '(A;;FR;;SY)', '(A;;FR;;;SY;)', '(A;;FA;;;)',
+    '(A;;FR;guid;;SY)', '(A;;FR;;guid;SY)', '(OA;;FR;;;SY)', '(X;;FA;;;SY)', '(XA;;FR;;;SY;(x))',
+    ...['OICIID', 'NP', 'SA', 'O', 'OIOI', 'OIXX'].map(flags => grant('FA', flags)),
+    ...['', 'KA', 'KR', 'KW', 'KX', 'FAKA', 'FAZ', 'ZZ', '0x', '0x1f01ffz', '0x100000003'].map(mask => grant(mask))
+  ]) {
+    acl = good + invalid
+    assert.equal(storage.privateDirectory(root), false, invalid)
+    assert.throws(() => storage.dataRoot(root, readOnly), sanitized, invalid)
+  }
+  assert.ok(!calls.includes('/inheritance:r'))
+})
+
+test('Windows verifies LA by numeric SID on this target, even with a matching administrator RID', t => {
+  const sid = 'S-1-5-21-101-202-303-500'
+  const local = 'D:P' + grant('FA', 'OICI', 'LA')
+  const system = grant('FA', 'OICI', 'SY')
+  const found = '已找到\r\n', absent = '未找到\r\n'
+  const probes = []
+  let acl = local + system, result = found, systemResult = found
+  const { root, storage, calls } = windows(t, () => acl, undefined, { sid, find(target) {
+    probes.push(target)
+    if (target === '*S-1-5-18') return systemResult
+    if (target === '*S-1-1-0') return absent
+    return result
+  } })
+  assert.equal(storage.dataRoot(root, readOnly), root)
+  assert.deepEqual(probes.splice(0), ['*S-1-5-18', '*S-1-1-0', '*' + sid])
+  for (result of [absent, '', 'inconclusive']) {
+    assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+  }
+  result = found
+  systemResult = absent
+  assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+  acl = local
+  assert.equal(storage.dataRoot(root, readOnly), root)
+  result = absent
+  assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+  acl = local + grant('FA', 'OICI', sid)
+  result = found
+  assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
+  assert.ok(!calls.includes('/inheritance:r'))
+})
+
+test('Windows never uses or caches partial, malformed or missing whoami results', t => {
+  let csv
+  const { root, calls, storage } = windows(t, () => good, undefined, { whoami: () => csv })
+  for (csv of ['', `"${user}","broken"`, `"user","${user}junk"`, '"user","S-1-5"', '"user","BA"']) {
+    assert.throws(() => storage.dataRoot(root), sanitized)
+    assert.deepEqual(calls.splice(0), ['whoami'])
+  }
+  csv = `"host\\last, first","${user}"\r\n`
+  assert.equal(storage.dataRoot(root), root)
+  assert.equal(storage.dataRoot(root), root)
+  assert.deepEqual(calls, ['whoami', '/save', '/save'])
+})
+
+test('Windows cleans up partial saves and sanitizes missing, corrupt and failed DACL readbacks', t => {
+  let data
+  const { root, calls, storage } = windows(t, (path, file) => {
+    if (data === null) {
+      fs.writeFileSync(file, 'partial')
+      throw Error('save failed ' + path + ' ' + user + ' ' + file)
+    }
+    return data
+  }, () => { data = null })
+  for (data of [null, undefined, '', 'not SDDL', good + '\r\n' + good, Buffer.from([0xff, 0xfe, 0x44])]) {
+    assert.throws(() => storage.dataRoot(root), sanitized)
+    assert.deepEqual(calls.splice(0), data === null ? ['whoami', '/save'] : ['/save'])
+  }
+  data = 'D:' + grant()
+  assert.throws(() => storage.dataRoot(root), sanitized)
+  assert.deepEqual(calls, ['/save', '/inheritance:r', '/save'])
+})
+
+test('Windows retries verification after a failed grant without caching the insecure directory', t => {
+  let acl = 'D:' + grant()
+  const { root, calls, storage } = windows(t, () => acl)
+  assert.throws(() => storage.dataRoot(root), sanitized)
+  assert.deepEqual(calls.splice(0), ['whoami', '/save', '/inheritance:r'])
+  acl = good
+  assert.equal(storage.dataRoot(root), root)
+  assert.deepEqual(calls, ['/save'])
 })

@@ -1,7 +1,7 @@
 'use strict'
 const fs = require('node:fs')
 const { dirname, join, resolve, parse } = require('node:path')
-const { homedir } = require('node:os')
+const { homedir, tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { economics, observeFiles, policyEnv, POLICY_KEYS, hasSessionPreset } = require('./penro-policy')
@@ -32,22 +32,105 @@ function storageError(error) {
   return safe
 }
 let sid
-// Use numeric SIDs and the raw DACL, including any non-standard ACEs. Pass
-// the literal path as data, never as part of the PowerShell program.
-const inspectAcl = Buffer.from(`
-$ErrorActionPreference = 'Stop'
-$id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-$sections = [System.Security.AccessControl.AccessControlSections]'Owner,Access'
-$acl = [System.IO.Directory]::GetAccessControl($env:AGY_ACL_PATH, $sections)
-$raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-$rules = @(foreach ($ace in $raw.DiscretionaryAcl) {
-  @{ sid = $ace.SecurityIdentifier.Value; type = [int]$ace.AceType
-     flags = [int]$ace.AceFlags; mask = $ace.AccessMask }
-})
-@{ user = $id.User.Value
-   admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-   owner = $raw.Owner.Value; protected = $acl.AreAccessRulesProtected; rules = $rules } |
-   ConvertTo-Json -Depth 4 -Compress`, 'utf16le').toString('base64')
+function currentSid() {
+  if (!sid) {
+    const csv = execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], aclOptions)
+    const user = csv.trim().match(/^"(?:[^"\r\n]|"")*","([^"\r\n]+)"$/)?.[1]
+    if (!user || !/^S-1-\d+(?:-\d+)+$/.test(user)) throw aclError()
+    sid = user
+  }
+  return sid
+}
+
+const icacls = (...args) => execFileSync(join(system32, 'icacls.exe'), args, aclOptions)
+function savedDacl(path) {
+  const verifyFile = join(tmpdir(), 'agy-acl-' + randomUUID() + '.sddl')
+  try {
+    icacls(path, '/save', verifyFile)
+    const data = fs.readFileSync(verifyFile)
+    const utf16 = (data[0] === 0xff && data[1] === 0xfe) || data.includes(0)
+    const text = new TextDecoder(utf16 ? 'utf-16le' : 'utf-8', { fatal: true }).decode(data)
+    // A single target yields a filename and one descriptor. A drive letter
+    // in the filename (e.g. D:\data) isn't a DACL.
+    const lines = text.trim().split(/\r?\n/)
+    const descriptor = /^(?:O:[A-Z0-9-]+)?(?:G:[A-Z0-9-]+)?D:(?![\\/])/
+    const line = lines.pop().trim()
+    if (!descriptor.test(line) || lines.some(s => descriptor.test(s.trim()))) throw aclError()
+    return line.replace(descriptor, '').split('S:', 1)[0].trim()
+  } finally {
+    fs.rmSync(verifyFile, { force: true })
+  }
+}
+
+const fileRights = {
+  FA: 0x1f01ff, FR: 0x120089, FW: 0x120116, FX: 0x1200a0,
+  GA: 0x1f01ff, GR: 0x120089, GW: 0x120116, GX: 0x1200a0,
+  RC: 0x20000, WD: 0x40000, WO: 0x80000, SD: 0x10000,
+  CC: 1, DC: 2, LC: 4, SW: 8, RP: 0x10, WP: 0x20, DT: 0x40, LO: 0x80, CR: 0x100
+}
+function accessMask(rights) {
+  if (/^0x[0-9a-f]{1,8}$/i.test(rights)) return Number(rights)
+  if (!rights || rights.length % 2) return
+  let mask = 0
+  for (let i = 0; i < rights.length; i += 2) {
+    const bits = fileRights[rights.slice(i, i + 2)]
+    if (bits === undefined) return
+    mask |= bits
+  }
+  return mask
+}
+
+// LA can refer to a different account with the same RID. Compare localized
+// /findsid results on this target, using Everyone as a known absent trustee.
+function localAdministrator(path, user, hasSystem) {
+  const find = trustee => icacls(path, '/findsid', '*' + trustee)
+  const system = find('S-1-5-18')
+  const absent = find('S-1-1-0')
+  if (!system.trim() || !absent.trim() || (system !== absent) !== hasSystem) return false
+  const found = find(user)
+  return !!found.trim() && found !== absent && (!hasSystem || found === system)
+}
+
+function privateDacl(path, dacl, user, required) {
+  const flags = /^(?:P|AI|AR)*(?=\(|$)/.exec(dacl)?.[0]
+  if (!flags?.includes('P')) return false
+  let folder = 0, files = 0, children = 0
+  let hasLocal = false, hasSystem = false, hasUser = false
+  // Consume every character, including anything after a valid first ACE.
+  const ace = /\(([^()]*)\)/y
+  ace.lastIndex = flags.length
+  while (ace.lastIndex < dacl.length) {
+    const fields = ace.exec(dacl)?.[1].split(';')
+    if (fields?.length !== 6) return false
+    const [type, inheritance, rights, object, inheritedObject, raw] = fields
+    if (object || inheritedObject || !/^(?:OI|CI|IO){0,3}$/.test(inheritance)) return false
+    const tokens = inheritance.match(/../g) || []
+    if (new Set(tokens).size !== tokens.length) return false
+    let trustee = raw
+    if (raw === 'SY') trustee = 'S-1-5-18'
+    if (raw === 'BA') trustee = 'S-1-5-32-544'
+    if (raw === 'LA') {
+      if (!/^S-1-5-21-\d+-\d+-\d+-500$/.test(user)) return false
+      hasLocal = true
+      trustee = user
+    }
+    if (trustee !== user && trustee !== 'S-1-5-18') return false
+    if (raw === user) hasUser = true
+    if (trustee === 'S-1-5-18') hasSystem = true
+    const mask = accessMask(rights)
+    if (mask === undefined) return false
+    // An explicit denial of unrelated rights (e.g. WRITE_DAC) is harmless.
+    if (type === 'D' && !(mask & required)) continue
+    if (type !== 'A') return false
+    if (trustee !== user) continue
+    if (!tokens.includes('IO')) folder |= mask
+    if (tokens.includes('OI')) files |= mask
+    if (tokens.includes('CI')) children |= mask
+  }
+  if ((folder & files & children & required) !== required) return false
+  // A separate numeric user ACE would make /findsid inconclusive for LA.
+  return !hasLocal || (!hasUser && localAdministrator(path, user, hasSystem))
+}
 
 function directoryStat(path) {
   try { return fs.lstatSync(path, { bigint: win, throwIfNoEntry: false }) }
@@ -59,52 +142,20 @@ function privateDirectory(path, { readOnly = false } = {}) {
   if (!stat?.isDirectory()) throw Error('Unsafe directory')
   if (!win) return stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700
   try {
-    const output = execFileSync(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', inspectAcl],
-      { ...aclOptions, env: { ...process.env, AGY_ACL_PATH: path } })
-    const acl = JSON.parse(output)
-    if (typeof acl.user !== 'string' || !/^S-1-\d+(?:-\d+)+$/.test(acl.user) || (sid && sid !== acl.user) ||
-        !acl.owner || typeof acl.protected !== 'boolean' || !Array.isArray(acl.rules)) throw aclError()
-    sid = acl.user
-    const trusted = principal => principal === sid || principal === 'S-1-5-18'
-    // Elevated tokens can default to Administrators as owner. Never allow it as a grant.
-    const adminOwner = acl.admin === true && acl.owner === 'S-1-5-32-544'
-    if (!trusted(acl.owner) && !adminOwner) throw aclError()
-    if (!acl.protected) return false
+    const user = currentSid()
     // READ_CONTROL and read data, plus write data only for writers.
-    // Grants may be split between the folder and its children.
-    const required = readOnly ? 0x20001 : 0x20003
-    const objectInherit = 1, containerInherit = 2, inheritOnly = 8
-    let folder = 0, files = 0, children = 0
-    for (const { type, sid: principal, flags, mask } of acl.rules) {
-      if (!trusted(principal) || !Number.isInteger(flags) || !Number.isInteger(mask) ||
-          (flags & ~(objectInherit | containerInherit | inheritOnly)) !== 0) return false
-      // Reject inherited, conditional and unknown ACEs. An explicit denial
-      // of unrelated rights (for example WRITE_DAC) does not grant access.
-      if (type === 1 && !(mask & required)) continue
-      if (type !== 0) return false
-      if (principal !== sid) continue
-      if (!(flags & inheritOnly)) folder |= mask
-      if (flags & objectInherit) files |= mask
-      if (flags & containerInherit) children |= mask
-    }
-    return (folder & files & children & required) === required
+    return privateDacl(path, savedDacl(path), user, readOnly ? 0x20001 : 0x20003)
   } catch { throw aclError() }
 }
 
 function secure(path, directory) {
   if (!win) return fs.chmodSync(path, directory ? 0o700 : 0o600)
   try {
-    sid ??= execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], aclOptions)
-      .match(/S-1-\d+(?:-\d+)+/)?.[0]
-    if (!sid) throw aclError()
-    execFileSync(join(system32, 'icacls.exe'), [path, '/inheritance:r', '/grant:r',
-      '*' + sid + ':' + (directory ? '(OI)(CI)' : '') + 'F'], aclOptions)
+    icacls(path, '/inheritance:r', '/grant:r', '*' + currentSid() + ':' + (directory ? '(OI)(CI)' : '') + 'F')
   } catch { throw aclError() }
 }
-// PowerShell inspection is expensive when listing many sessions. Share a
-// successful check only within one synchronous CLI or MCP operation. The
-// same inode can have a different owner or DACL on the next request.
+// Share a successful check only within one synchronous CLI or MCP operation.
+// The same inode can have a different DACL on the next request.
 let checkedDirs
 function withDataRoot(path, options, use) {
   const previous = checkedDirs
