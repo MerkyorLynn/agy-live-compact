@@ -21,6 +21,7 @@ function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), "private ' [directory]-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const calls = []
+  const restores = new Map()
   const denied = () => { throw Error('ERROR_ACCESS_DENIED ' + root + ' ' + user) }
   const exec = t.mock.method(childProcess, 'execFileSync', (exe, args) => {
     const [path, action, file] = args
@@ -36,12 +37,14 @@ function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
       return ''
     }
     if (action === '/findsid') return find(file)
-    return (mutate ?? denied)(path)
+    if (action === '/restore') restores.set(file, fs.readFileSync(file))
+    return (mutate ?? denied)(path, action)
   })
   // Check outside the mock so storage's error sanitization can't swallow
   // assertion failures on negative paths.
   t.after(() => {
     const files = new Set()
+    let granted
     for (const { arguments: [exe, args, options] } of exec.mock.calls) {
       assert.equal(options.timeout, 15000)
       assert.equal(options.windowsHide, true)
@@ -51,11 +54,16 @@ function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
       }
       assert.equal(basename(exe), 'icacls.exe')
       const [path, action, file] = args
-      assert.ok(path === root || dirname(path) === root)
-      if (action === '/save') {
+      if (action === '/restore') {
+        assert.equal(path, dirname(granted))
+        const sddl = 'D:P' + grant('FA', 'OICI', sid)
+        assert.deepEqual(restores.get(file), Buffer.from(`\uFEFF${basename(granted)}\r\n${sddl}\r\n`, 'utf16le'))
+      } else assert.ok(path === root || dirname(path) === root)
+      if (action === '/save' || action === '/restore') {
         assert.equal(args.length, 3)
         assert.equal(dirname(file), tmpdir())
-        assert.match(basename(file), /^agy-acl-[\da-f-]{36}\.sddl$/)
+        assert.match(basename(file), action === '/restore'
+          ? /^agy-acl-restore-[\da-f-]{36}\.sddl$/ : /^agy-acl-[\da-f-]{36}\.sddl$/)
         assert.ok(!files.has(file))
         files.add(file)
         assert.ok(!fs.existsSync(file))
@@ -63,6 +71,7 @@ function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
         assert.equal(args.length, 3)
         assert.ok(find)
       } else {
+        granted = path
         assert.deepEqual(args.slice(1), ['/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'])
       }
     }
@@ -92,10 +101,30 @@ if (win) test('native Windows verifies an icacls grant on creation and on read-o
   const base = fs.mkdtempSync(join(tmpdir(), 'agy native acl-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const root = join(base, "private ' [directory]")
-  assert.equal(storage.dataRoot(root), root)
-  assert.equal(storage.privateDirectory(root), true)
-  assert.equal(storage.dataRoot(root, readOnly), root)
-  assert.deepEqual(fs.readdirSync(root), [])
+  try {
+    assert.equal(storage.dataRoot(root), root)
+    assert.equal(storage.privateDirectory(root), true)
+    assert.equal(storage.dataRoot(root, readOnly), root)
+    assert.deepEqual(fs.readdirSync(root), [])
+  } catch (error) {
+    const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+    const file = join(base, 'diagnostic.sddl')
+    const diagnose = (label, read) => {
+      let detail
+      try { detail = read() } catch (e) { detail = e.message }
+      t.diagnostic(label + '\n' + detail.replace(/S-1-5-21-\d+-\d+-\d+-/g, 'S-1-5-21-…-'))
+    }
+    const run = (exe, ...args) => childProcess.execFileSync(join(system32, exe), args,
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: 15000 })
+    diagnose('whoami /user', () => run('whoami.exe', '/user', '/fo', 'csv', '/nh'))
+    diagnose('icacls <root>', () => run('icacls.exe', root))
+    diagnose('icacls <root> /save', () => run('icacls.exe', root, '/save', file))
+    diagnose('Saved SDDL', () => {
+      const data = fs.readFileSync(file)
+      return JSON.stringify(data.toString(data.includes(0) ? 'utf16le' : 'utf8'))
+    })
+    throw error
+  }
 })
 
 test('cold stats reads protected Windows data without WRITE_DAC and revalidates later accesses', t => {
@@ -152,6 +181,26 @@ test('Windows only tightens unsafe ACLs on write and verifies each repair', t =>
   }
 })
 
+test('Windows replaces surviving explicit ACEs and verifies the restored directory before reuse', t => {
+  let acl = good + grant('FA', 'OICI', 'BA') + grant('FA', 'OICIIO', 'CO')
+  const { root, calls, storage } = windows(t, () => acl, (path, action) => {
+    if (action === '/restore') acl = good
+  })
+  const child = join(root, "目录 ' [first use]")
+  assert.equal(storage.dataRoot(child), child)
+  assert.deepEqual(calls.splice(0), ['whoami', '/inheritance:r', '/save', '/restore', '/save'])
+  assert.equal(storage.dataRoot(child, readOnly), child)
+  assert.deepEqual(calls, ['/save'])
+})
+
+test('Windows sanitizes a failed restore and removes its temporary file', t => {
+  const { root, calls, storage } = windows(t, () => good + grant('FR', '', 'BU'), (path, action) => {
+    if (action === '/restore') throw Error('restore failed ' + path + ' ' + user)
+  })
+  assert.throws(() => storage.dataRoot(root), sanitized)
+  assert.deepEqual(calls, ['whoami', '/save', '/inheritance:r', '/save', '/restore'])
+})
+
 test('Windows rejects foreign trustees even when they survive a successful grant', t => {
   let acl = good
   const { root, calls, storage } = windows(t, () => acl, () => {})
@@ -162,7 +211,7 @@ test('Windows rejects foreign trustees even when they survive a successful grant
     assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
     assert.deepEqual(calls.splice(0), ['/save'])
     assert.throws(() => storage.dataRoot(root), sanitized)
-    assert.deepEqual(calls.splice(0), ['/save', '/inheritance:r', '/save'])
+    assert.deepEqual(calls.splice(0), ['/save', '/inheritance:r', '/save', '/restore', '/save'])
   }
 })
 

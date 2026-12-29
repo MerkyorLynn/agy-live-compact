@@ -1,6 +1,6 @@
 'use strict'
 const fs = require('node:fs')
-const { dirname, join, resolve, parse } = require('node:path')
+const { basename, dirname, join, resolve, parse } = require('node:path')
 const { homedir, tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
@@ -148,10 +148,30 @@ function privateDirectory(path, { readOnly = false } = {}) {
   } catch { throw aclError() }
 }
 
-function secure(path, directory) {
-  if (!win) return fs.chmodSync(path, directory ? 0o700 : 0o600)
+function restoreDacl(path, user, isDir) {
+  const aceFlags = isDir ? 'OICI' : ''
+  const sddl = 'D:P(A;' + aceFlags + ';FA;;;' + user + ')'
+  const restoreFile = join(tmpdir(), 'agy-acl-restore-' + randomUUID() + '.sddl')
   try {
-    icacls(path, '/inheritance:r', '/grant:r', '*' + currentSid() + ':' + (directory ? '(OI)(CI)' : '') + 'F')
+    const payload = Buffer.from(`\uFEFF${basename(path)}\r\n${sddl}\r\n`, 'utf16le')
+    fs.writeFileSync(restoreFile, payload, { mode: 0o600, flag: 'wx' })
+    icacls(dirname(path), '/restore', restoreFile)
+  } finally {
+    fs.rmSync(restoreFile, { force: true })
+  }
+}
+
+function secure(path, isDir) {
+  if (!win) return fs.chmodSync(path, isDir ? 0o700 : 0o600)
+  try {
+    const user = currentSid()
+    icacls(path, '/inheritance:r', '/grant:r', '*' + user + (isDir ? ':(OI)(CI)F' : ':F'))
+    // /grant:r can leave other trustees' explicit ACEs. Replace the entire
+    // DACL in one operation and verify it again before allowing access.
+    if (isDir && !privateDirectory(path)) {
+      restoreDacl(path, user, isDir)
+      if (!privateDirectory(path)) throw aclError()
+    }
   } catch { throw aclError() }
 }
 // Share a successful check only within one synchronous CLI or MCP operation.
@@ -188,7 +208,6 @@ function directory(path, root = false, { readOnly = false } = {}) {
       if (created || !privateDirectory(path, { readOnly })) {
         if (readOnly) throw aclError()
         secure(path, true)
-        if (!privateDirectory(path)) throw aclError()
       }
       const after = directoryStat(path)
       if (!after || !sameDirectory(after, s)) throw aclError()
