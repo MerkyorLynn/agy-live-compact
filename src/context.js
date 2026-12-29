@@ -80,7 +80,7 @@ function read(root, id, args) {
   const last = match[2] ? positive(Number(match[3] || match[2])) : Infinity
   if (last < first) throw Error('Reversed range')
   const limit = Math.min(positive(args.limit, match[2] ? 400 : 120), 400)
-  let column = positive(args.charOffset, 0, 0)
+  let firstColumn = positive(args.charOffset, 0, 0)
   const owner = locate(root, id, target)
   const { data, meta } = get(root, owner, target, false)
   const raw = data.toString()
@@ -96,7 +96,10 @@ function read(root, id, args) {
         out.nextLine = line
         break
       }
-      if (column > end - p) throw Error('Column exceeds line length')
+      if (line === first && firstColumn > end - p) throw Error('Column exceeds line length')
+      // A caller-supplied cursor may land on the second half of a pair.
+      if (line === first && /[\uDC00-\uDFFF]/.test(text[p + firstColumn])) firstColumn--
+      const column = line === first ? firstColumn : 0
       const start = p + column
       let stop = Math.min(end, start + room)
       // Keep a surrogate pair together, even with one unit left on this page.
@@ -113,9 +116,14 @@ function read(root, id, args) {
         out.nextCharOffset = column + slice.length
         break
       }
-      column = 0
     }
     p = end + 1
+  }
+  if (args.query !== undefined) {
+    // A query adds a bounded jump target, without changing the page or cursor.
+    const spec = searchQuery(args.query)
+    const [match] = scan(spec, { text, first, last, column: firstColumn, limit: 1, skip: 0, reading: true }).hits
+    if (match) out.hit = match
   }
   if (out.lines.length) hit(root, owner, meta, id ?? owner)
   return out
@@ -123,31 +131,68 @@ function read(root, id, args) {
 
 // Only data crosses into the VM. Never interpolate a query into source.
 // Walk lines in place so even millions of blank lines have bounded memory.
-const search = new Script(`{
-  const pattern = flags === null ? null : new RegExp(query, flags)
+const search = new Script(String.raw`{
+  const { text, first, last, query, flags, limit, column, reading, target } = input
+  let { skip } = input
+  const pattern = flags === null ? null : new RegExp(query, flags.includes('g') ? flags : flags + 'g')
   const hits = []
-  for (let p = 0, line = 1; p < text.length && hits.length < limit; line++) {
-    let end = text.indexOf('\\n', p)
+  const low = /[\uDC00-\uDFFF]/
+  for (let p = 0, line = 1; p < text.length && line <= last && hits.length < limit; line++) {
+    let end = text.indexOf('\n', p)
     if (end < 0) end = text.length
     const row = text.slice(p, end)
-    const at = pattern ? row.search(pattern) : row.indexOf(query)
-    if (at >= 0) {
-      if (skip) skip--
-      else hits.push({target, line, snippet: row.slice(Math.max(0, at - 80), at + 160)})
-    }
     p = end + 1
+    if (line < first) continue
+    let from = line === first ? column : 0
+    while (from <= row.length && hits.length < limit) {
+      if (pattern) pattern.lastIndex = from
+      const match = pattern && pattern.exec(row)
+      let at = pattern ? (match?.index ?? -1) : row.indexOf(query, from)
+      if (at < 0) break
+      // A non-u regex can match either half of a pair. Expand the range
+      // before advancing or counting hits so read() can open it verbatim.
+      const width = pattern ? match[0].length : query.length
+      let stop = at + width
+      if (low.test(row[at])) at--
+      if (low.test(row[stop])) stop++
+      const matchLength = width ? stop - at : 0
+      // Zero-width regexes must make progress even at the end of a line.
+      from = at + (matchLength || (row.codePointAt(at) > 0xffff ? 2 : 1))
+      if (skip) { skip--; continue }
+      let left = reading ? at : Math.max(0, at - 80)
+      if (low.test(row[left])) left++
+      let right = Math.min(row.length, reading ? left + 240 : at + 160)
+      if (low.test(row[right])) right--
+      const snippet = row.slice(left, right)
+      hits.push(reading ? { line, charOffset: at, matchLength, text: snippet, more: right < row.length } :
+        { target, line, charOffset: at, matchLength, snippet })
+    }
   }
   ;({hits, skip})
 }`)
 
-function find(root, id, args) {
-  const { target, query } = args
+function searchQuery(query) {
   if (typeof query !== 'string' || !query.length || query.length > 512) throw Error('Invalid query')
   const regex = /^\/(.*)\/([a-z]*)$/.exec(query)
   if (regex) {
     if (!/^[gimsu]*$/.test(regex[2])) throw Error('Invalid flags')
     try { new RegExp(regex[1], regex[2]) } catch { throw Error('Invalid regex') }
   }
+  return { query: regex ? regex[1] : query, flags: regex ? regex[2] : null, budget: regex ? 250 : 4000 }
+}
+
+function scan(spec, params, deadline = performance.now() + spec.budget) {
+  const timeout = Math.floor(deadline - performance.now())
+  if (timeout < 1) throw Error('Search timed out')
+  try {
+    const input = { ...spec, first: 1, last: Infinity, column: 0, reading: false, ...params }
+    return search.runInNewContext({ input }, { timeout })
+  } catch { throw Error('Search timed out or failed') }
+}
+
+function find(root, id, args) {
+  const { target } = args
+  const spec = searchQuery(args.query)
   if (target !== undefined && !exact.test(target)) throw Error('Exact target required')
   const owner = target ? locate(root, id, target) : session(id)
   const reader = id ?? owner
@@ -157,18 +202,12 @@ function find(root, id, args) {
   let scannedBytes = 0, truncated = false
   const hits = []
   const matched = []
-  const deadline = performance.now() + (regex ? 250 : 4000)
+  const deadline = performance.now() + spec.budget
   for (const row of rows) {
     if (scannedBytes + (row.bytes || 0) > SCAN) { truncated = true; break }
     const { meta, data } = get(root, owner, row.target, false)
     scannedBytes += data.length
-    const params = { text: data.toString(), query: regex ? regex[1] : query,
-      flags: regex ? regex[2] : null, target: row.target, limit: limit - hits.length, skip }
-    const timeout = Math.floor(deadline - performance.now())
-    if (timeout < 1) throw Error('Search timed out')
-    let result
-    try { result = search.runInNewContext(params, { timeout }) }
-    catch { throw Error('Search timed out or failed') }
+    const result = scan(spec, { text: data.toString(), target: row.target, limit: limit - hits.length, skip }, deadline)
     skip = result.skip
     if (result.hits.length) {
       matched.push(meta)

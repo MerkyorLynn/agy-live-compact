@@ -9,7 +9,7 @@ const { telemetry } = require('./telemetry')
 const { economics, policyEnv, observeHostModel, observeInvocation } = require('./penro-policy')
 const { isDirectRead, fileTargets } = require('./penro-read-targets')
 const { offloadExternal } = require('./external-mcp')
-const { wrap } = require('./shell-runner')
+const { commandPlan, wrap } = require('./shell-runner')
 
 function inject(text, markdown) {
   const systemMessage = { systemMessage: text }
@@ -164,11 +164,16 @@ function handle(root, input, env = process.env, delivery) {
       }
       const s = hookSnapshot(root, id, env)
       if (s.disabled) return {}
-      beginReads(root, id, input)
-      if (name !== 'run_command') return {}
+      if (name !== 'run_command') {
+        beginReads(root, id, input)
+        return {}
+      }
+      const plan = commandPlan(input, env)
+      if (!plan) return {}
+      if (!plan.bypass) beginReads(root, id, input)
       if (s.frozen) return {}
       if (active(root) !== id) activate()
-      return wrap(input, root, env)
+      return wrap(input, root, env, plan)
     }
     case 'PostToolUse':
       // Completions may still carry the environment from an earlier turn.

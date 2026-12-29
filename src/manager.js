@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const { join, resolve, dirname, relative, sep, isAbsolute } = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
-const { dataRoot, readFile, locked, json, implicitSession } = require('./storage')
+const { dataRoot, withDataRoot, privateDirectory, readFile, locked, json, implicitSession, errorMessage } = require('./storage')
 const { vaultRoot } = require('./shadow')
 const { overview, context } = require('./context')
 const { uri, mimeType, tools, resource } = require('./mcp-server')
@@ -16,7 +16,7 @@ const paths = [
   'bin/agy-live-compact.js', 'rules/AGENTS.md', 'skills/live-compact/SKILL.md',
   'LICENSE', 'LICENSE-PENRO', 'NOTICE', 'README.md',
   ...['storage', 'shadow', 'penro-policy', 'penro-estimators', 'penro-rates',
-    'penro-read-targets', 'structure-view', 'external-mcp', 'receipts', 'telemetry', 'shell-runner',
+    'penro-read-targets', 'structure-view', 'json-preview', 'external-mcp', 'receipts', 'telemetry', 'shell-runner',
     'hook-cli', 'hook-pipe', 'context', 'mcp-server', 'manager'].map(n => 'src/' + n + '.js'),
   ...['app.js', 'dashboard.html', 'theme.css', 'template.html'].map(n => 'src/ui/' + n)
 ]
@@ -142,6 +142,12 @@ for (const readme of ['459eff57c94b76ae', 'ffab28af3a93d439', 'beba823a3e88eadf'
   priorReleases.push({ matcher: '*', digests: { ...v024Digests, 'README.md': readme } })
 }
 
+// The Native 1M README on main (48c64f0) also shipped a new installer.
+priorReleases.push({
+  matcher: '*',
+  digests: { ...v024Digests, 'README.md': 'fcaaa6a910f321d1', 'src/manager.js': '9a7c063d91f5fe8b' }
+})
+
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
   const { hooks, mcp } = layout(process.platform, data)
@@ -213,6 +219,34 @@ function installedData(dir) {
   if (!isAbsolute(value)) throw Error('Invalid data path')
   return value
 }
+// Prior installers used a UUID for the retired tree and a six-character
+// mkdtemp suffix for staging. Never promote an unverified staged copy.
+function interruptedUpgrade(parent) {
+  const prefix = '.' + name + '-'
+  const retired = fs.readdirSync(parent).filter(entry => entry.startsWith(prefix) &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(entry.slice(prefix.length)))
+  if (retired.length > 1) throw Error('Ambiguous retired plugin directories')
+  if (retired.length) return join(parent, retired[0])
+}
+
+// Return true for the current bundle, false for a verified prior release.
+function verifyInstallation(dir, data, entries = bundle(data)) {
+  try {
+    verify(dir, entries)
+    return true
+  } catch (error) {
+    if (!verifyPrior(dir, data)) throw error
+    return false
+  }
+}
+
+function discardInstallation(dir) {
+  // A crash during recursive removal must not leave a recoverable name.
+  const removed = join(dirname(dir), '.' + name + '-removed-' + randomUUID())
+  fs.renameSync(dir, removed)
+  fs.rmSync(removed, { recursive: true })
+}
+
 function manage(config, data, remove = false) {
   const parent = join(config, 'plugins')
   const dest = join(parent, name)
@@ -220,31 +254,30 @@ function manage(config, data, remove = false) {
   fs.mkdirSync(parent, { recursive: true, mode: 0o700 })
   safeFolder(parent)
   return locked(parent, () => {
-    const present = fs.existsSync(dest)
-    const effectiveData = data ?? (present ? installedData(dest) : undefined)
+    const live = fs.lstatSync(dest, { throwIfNoEntry: false })
+    const retired = interruptedUpgrade(parent)
+    const prior = live ? dest : retired
+    const effectiveData = data ?? (prior ? installedData(prior) : undefined)
+    if (!remove && effectiveData) {
+      const rel = relative(dest, effectiveData)
+      if (!rel.startsWith('..' + sep) && !isAbsolute(rel)) throw Error('Keep data outside the plugin')
+    }
     const entries = bundle(effectiveData)
-    let currentMatch = false
-    if (present) {
-      try {
-        verify(dest, entries)
-        currentMatch = true
-      } catch (error) {
-        if (!verifyPrior(dest, effectiveData)) throw error
-      }
+    const currentMatch = prior && verifyInstallation(prior, effectiveData, entries)
+    // After promotion the live binding wins. Validate the old tree against
+    // its own binding before removing it, even on a no-op retry or uninstall.
+    if (live && retired) {
+      verifyInstallation(retired, installedData(retired))
+      discardInstallation(retired)
     }
     if (remove) {
-      if (present) {
-        const retired = join(parent, '.' + name + '-' + randomUUID())
-        fs.renameSync(dest, retired)
-        fs.rmSync(retired, { recursive: true })
-      }
-      return { changed: present, dataPreserved: true }
+      if (prior) discardInstallation(prior)
+      return { changed: !!prior, dataPreserved: true }
     }
-    if (currentMatch) return { changed: false, plugin: dest }
-    if (data && !relative(dest, data).startsWith('..' + sep) && !isAbsolute(relative(dest, data))) {
-      throw Error('Keep data outside the plugin')
-    }
-    if (data || process.env.PLUGIN_DATA) vaultRoot(dataRoot(data))
+    // Before promotion, restore the verified prior tree under the same lock.
+    if (!live && retired) fs.renameSync(retired, dest)
+    if (currentMatch) return { changed: !!retired, plugin: dest }
+    if (effectiveData || process.env.PLUGIN_DATA) vaultRoot(dataRoot(effectiveData))
     const temp = fs.mkdtempSync(join(parent, '.' + name + '-'))
     try {
       for (const [path, bytes] of entries) {
@@ -253,16 +286,16 @@ function manage(config, data, remove = false) {
         fs.writeFileSync(target, bytes, { flag: 'wx', mode: path.startsWith('bin/') ? 0o755 : 0o644 })
       }
       verify(temp, entries)
-      if (present) {
-        const retired = join(parent, '.' + name + '-' + randomUUID())
-        fs.renameSync(dest, retired)
+      if (prior) {
+        const backup = join(parent, '.' + name + '-' + randomUUID())
+        fs.renameSync(dest, backup)
         try {
           fs.renameSync(temp, dest)
         } catch (error) {
-          fs.renameSync(retired, dest)
+          fs.renameSync(backup, dest)
           throw error
         }
-        fs.rmSync(retired, { force: true, recursive: true })
+        discardInstallation(backup)
         return { changed: true, upgraded: true, plugin: dest }
       }
       fs.renameSync(temp, dest)
@@ -286,13 +319,7 @@ function doctor(config, data) {
     const root = dataRoot(data || override)
     const vault = join(root, 'shadow', 'v3')
     if (!fs.existsSync(join(root, 'shadow'))) vaultRoot(root)
-    checks.privateShadow = [join(root, 'shadow'), vault].every(path => {
-      safeFolder(path)
-      const stat = fs.lstatSync(path)
-      return process.platform === 'win32' ?
-        spawnSync('icacls.exe', [path, '/verify'], { timeout: 3000 }).status === 0 :
-        stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700
-    })
+    checks.privateShadow = [join(root, 'shadow'), vault].every(path => privateDirectory(path))
     const server = spec.mcp.mcpServers['live-compact']
     const args = server.args.map(v => v === placeholder ? root : v.replace('${PLUGIN_ROOT}', () => dir))
     const methods = ['initialize', 'notifications/initialized', 'tools/list', 'resources/list', 'resources/read']
@@ -309,19 +336,20 @@ function doctor(config, data) {
       read.contents[0].mimeType === mimeType && html.includes('ui/initialize') &&
       html.includes("default-src 'none'") && html === readFile(join(source, 'src/ui/dashboard.html')).toString()
   } catch (error) {
-    return { ok: false, checks, error: error.code || error.message }
+    return { ok: false, checks, error: errorMessage(error) }
   }
   return { ok: Object.values(checks).every(Boolean), checks }
 }
 function report(config, data, settings) {
   const dir = join(config, 'plugins', name)
-  const root = dataRoot(data || installedData(dir))
-  const id = process.env.ANTIGRAVITY_CONVERSATION_ID || implicitSession(root, settings ? 'configure' : 'overview')
-  if (settings) {
-    if (!id) throw Error('No active session')
-    return context(root, id, { action: 'configure', ...settings })
-  }
-  return overview(root, id)
+  return withDataRoot(data || installedData(dir), { readOnly: !settings }, root => {
+    const id = process.env.ANTIGRAVITY_CONVERSATION_ID || implicitSession(root, settings ? 'configure' : 'overview')
+    if (settings) {
+      if (!id) throw Error('No active session')
+      return context(root, id, { action: 'configure', ...settings })
+    }
+    return overview(root, id)
+  })
 }
 
 module.exports = { manage, doctor, report, layout, paths }

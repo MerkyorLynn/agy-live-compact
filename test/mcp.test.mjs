@@ -38,7 +38,7 @@ test('stdio discovery, typed resource, exact pane visibility and empty launch', 
     ['resources/read', { uri }], ['tools/list'], call(pane, {}))
   assert.deepEqual(init.capabilities, { tools: {}, resources: {} })
   assert.equal(init.protocolVersion, '2025-06-18')
-  assert.equal(init.serverInfo.version, '0.2.4')
+  assert.equal(init.serverInfo.version, '0.2.5')
   assert.deepEqual(resources.resources, [{ uri, mimeType, name: 'Live Compact Dashboard',
     _meta: { ui: { prefersBorder: false } } }])
   assert.deepEqual(read.contents, [{ uri, mimeType, text: fs.readFileSync('src/ui/dashboard.html', 'utf8') }])
@@ -203,7 +203,10 @@ test('pathological regex times out at 250 ms and server remains usable', t => {
   f.hook('SessionStart')
   store(f, 'a'.repeat(30000) + '!')
   const start = performance.now()
-  const [fail, next] = rpc(f, call(ctx, { action: 'find', query: '/^(a+)+$/' }), call(ctx, { action: 'stats' }))
+  const [fail, failRead, next] = rpc(f, call(ctx, { action: 'find', query: '/^(a+)+$/' }),
+    call(ctx, { action: 'read', target: f.state().recent[0].target, query: '/^(a+)+$/' }), call(ctx, { action: 'stats' }))
+  assert.match(failRead.content[0].text, /timed out/)
+  assert.equal(next.structuredContent.recallHits, 0)
   assert.match(fail.content[0].text, /timed out/)
   assert.equal(next.structuredContent.archivedOutputs, 1)
   assert.ok(performance.now() - start < 2500)
@@ -547,4 +550,97 @@ test('20 targeted matches survive an unreadable reader policy and still settle t
   assert.equal(result.structuredContent.narrowingHint, undefined)
   assert.equal(f.state().reused, 1)
   assert.equal(fs.readFileSync(file, 'utf8'), '{')
+})
+
+test('long-line search paginates matches, keeps UTF-16 snippets whole and jumps to each column', t => {
+  const f = fixture(t)
+  const word = 'hit😀'
+  const before = 'x'.repeat(30100) + '😀' + 'a'.repeat(79)
+  const between = 'b'.repeat(159 - word.length) + '😀' + 'y'.repeat(25000)
+  const row = before + word + between + word + ' end'
+  const target = store(f, 'header\n' + row + '\n' + word)
+  const find = (query, args) => call(ctx, { action: 'find', query, target, ...args })
+  const [literal, regex, one, two, lookahead] = rpc(f, find(word), find('/HiT😀/iu'), find(word, { limit: 1 }),
+    find('/hit😀/gu', { offset: 2, limit: 1 }), find('/(?=hit)/gu'))
+  const columns = [before.length, before.length + word.length + between.length, 0]
+  for (const result of [literal, regex, lookahead]) {
+    const { hits } = result.structuredContent
+    assert.deepEqual(hits.map(m => m.charOffset), columns)
+    assert.deepEqual(hits.map(m => m.line), [2, 2, 3])
+    for (const hit of hits) {
+      assert.equal(hit.matchLength, result === lookahead ? 0 : word.length)
+      assert.ok(hit.snippet.includes(word))
+      assert.ok(hit.snippet.isWellFormed())
+    }
+  }
+  assert.deepEqual(one.structuredContent.hits, literal.structuredContent.hits.slice(0, 1))
+  assert.deepEqual(two.structuredContent.hits, literal.structuredContent.hits.slice(1, 2))
+  const [jump] = rpc(f, call(app, { action: 'read', target, offset: 2, charOffset: columns[1], limit: 1 }))
+  assert.equal(jump.structuredContent.lines[0].text, word + ' end')
+  assert.equal(f.state().recallHits, 1)
+})
+
+test('read query returns a bounded, well-formed hit beyond the page without moving the cursor', t => {
+  const f = fixture(t)
+  const first = 'a'.repeat(24010)
+  const rest = 'match' + 'x'.repeat(234) + '😀' + ' match'
+  const target = store(f, first + rest + '\nfooter')
+  const read = args => call(ctx, { action: 'read', target, ...args })
+  const [plain, withHit, next, miss, split, range, invalid] = rpc(f, read(), read({ query: '/MATCH/i' }),
+    read({ query: 'match', charOffset: first.length + 5 }), read({ query: 'missing' }),
+    read({ charOffset: first.length + 240 }), read({ target: target + '#L1', query: 'footer' }),
+    read({ query: '/x/z' }))
+  const { hit, ...page } = withHit.structuredContent
+  assert.deepEqual(page, plain.structuredContent)
+  assert.equal(page.nextCharOffset, 24000)
+  assert.deepEqual(hit, { line: 1, charOffset: first.length, matchLength: 5, text: rest.slice(0, 239), more: true })
+  assert.ok(hit.text.isWellFormed())
+  assert.deepEqual(next.structuredContent.hit, { line: 1, charOffset: first.length + rest.lastIndexOf('match'),
+    matchLength: 5, text: 'match', more: false })
+  assert.deepEqual(miss.structuredContent, plain.structuredContent)
+  assert.equal(split.structuredContent.lines[0].text, '😀 match')
+  assert.equal(range.structuredContent.hit, undefined)
+  assert.ok(invalid.isError)
+})
+
+test('zero-width unicode matches advance across pairs and the end of each line', t => {
+  const f = fixture(t)
+  const target = store(f, '😀ab\n😀')
+  const [page] = rpc(f, call(ctx, { action: 'find', target, query: '/(?:)/gu' }))
+  assert.deepEqual(page.structuredContent.hits.map(h => [h.line, h.charOffset, h.matchLength]), [
+    [1, 0, 0], [1, 2, 0], [1, 3, 0], [1, 4, 0], [2, 0, 0], [2, 2, 0]
+  ])
+})
+
+test('literal search can reach a match after millions of empty lines', t => {
+  const f = fixture(t)
+  const target = store(f, '\n'.repeat(6000000) + 'tail')
+  const [found] = rpc(f, call(ctx, { action: 'find', target, query: 'tail' }))
+  assert.equal(found.structuredContent.hits[0].line, 6000001)
+})
+
+test('non-Unicode regex matches always open at a whole code point in dashboard reads', t => {
+  const f = fixture(t)
+  const row = '😀A'
+  const target = store(f, row)
+  const find = (query, more) => call(ctx, { action: 'find', target, query, ...more })
+  const [all, next, low, high, zero] = rpc(f, find('/./g'), find('/./g', { offset: 2, limit: 1 }),
+    find('/\\uDE00/g'), find('/\\uD83D/g'), find('/(?=.)/g'))
+  const { hits } = all.structuredContent
+  const offsets = result => result.structuredContent.hits.map(h => [h.charOffset, h.matchLength])
+  assert.deepEqual(offsets(all), [[0, 2], [2, 1]])
+  assert.deepEqual(offsets(next), [[2, 1]])
+  assert.deepEqual(offsets(low), [[0, 2]])
+  assert.deepEqual(offsets(high), [[0, 2]])
+  assert.deepEqual(offsets(zero), [[0, 0], [2, 0]])
+  const reads = rpc(f, ...hits.map(({ line, charOffset }) =>
+    call(app, { action: 'read', target, offset: line, charOffset, query: '/./g' })))
+  for (const [index, { charOffset, matchLength }] of hits.entries()) {
+    const { lines, hit } = reads[index].structuredContent
+    assert.equal(lines[0].text, row.slice(charOffset))
+    assert.equal(lines[0].text.slice(0, matchLength), [...row][index])
+    assert.equal(hit.charOffset, charOffset)
+    assert.equal(hit.matchLength, matchLength)
+    assert.equal(hit.text, lines[0].text)
+  }
 })

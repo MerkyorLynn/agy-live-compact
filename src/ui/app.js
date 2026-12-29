@@ -48,7 +48,7 @@ function renderRows(items, search = false) {
     label(button, 'code', row.target)
     if (row.lines) label(button, 'span', number(row.lines) + ' lines · ~' + number(row.savedTokens) +
       ' saved · ' + (row.exitCode == null ? 'MCP' : 'exit ' + row.exitCode), row.exitCode ? 'fail' : 'unit')
-    button.onclick = () => read(row.target, row.line || 1)
+    button.onclick = () => read(row.target, row.line || 1, row.charOffset ?? 0)
   }
 }
 

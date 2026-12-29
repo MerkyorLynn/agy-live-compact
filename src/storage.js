@@ -14,37 +14,133 @@ function session(s) {
   if (!valid(s)) throw Error('Invalid session')
   return s
 }
+const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+const aclOptions = { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 5000 }
+const aclError = () => Error('Cannot verify private Windows permissions')
+const unavailable = 'Local record unavailable'
+function errorMessage(error) {
+  if (error.code || error.path || error.syscall || error instanceof SyntaxError ||
+      /\bS-1-\d+(?:-\d+)+\b|(?:^|[\s'"])(?:[A-Za-z]:[\\/]|\/|\\\\)/i.test(error.message)) return unavailable
+  return error.message
+}
+// Keep errno for callers (especially ENOENT), never the native message,
+// file path, destination, or cause that could expose private data.
+function storageError(error) {
+  if (errorMessage(error) !== unavailable) return error
+  const safe = Error(unavailable)
+  if (/^E[A-Z0-9_]+$/.test(error.code)) safe.code = error.code
+  return safe
+}
 let sid
+// Use numeric SIDs and the raw DACL, including any non-standard ACEs. Pass
+// the literal path as data, never as part of the PowerShell program.
+const inspectAcl = `
+$ErrorActionPreference = 'Stop'
+$sections = [System.Security.AccessControl.AccessControlSections]'Owner,Access'
+$acl = [System.IO.Directory]::GetAccessControl($env:AGY_ACL_PATH, $sections)
+$raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+$rules = @(foreach ($ace in $raw.DiscretionaryAcl) {
+  @{ sid = $ace.SecurityIdentifier.Value; type = [int]$ace.AceType
+     flags = [int]$ace.AceFlags; mask = $ace.AccessMask }
+})
+@{ user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+   owner = $raw.Owner.Value; protected = $acl.AreAccessRulesProtected; rules = $rules } |
+   ConvertTo-Json -Depth 4 -Compress`
+
+function directoryStat(path) {
+  try { return fs.lstatSync(path, { bigint: win, throwIfNoEntry: false }) }
+  catch (error) { throw win ? aclError() : storageError(error) }
+}
+
+function privateDirectory(path, { readOnly = false } = {}) {
+  const stat = directoryStat(path)
+  if (!stat?.isDirectory()) throw Error('Unsafe directory')
+  if (!win) return stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700
+  try {
+    const output = execFileSync(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', inspectAcl],
+      { ...aclOptions, env: { ...process.env, AGY_ACL_PATH: path } })
+    const acl = JSON.parse(output)
+    if (!/^S-1-\d+(?:-\d+)+$/.test(acl.user) || (sid && sid !== acl.user) ||
+        !acl.owner || typeof acl.protected !== 'boolean' || !Array.isArray(acl.rules)) throw aclError()
+    sid = acl.user
+    const trusted = principal => principal === sid || principal === 'S-1-5-18'
+    if (!trusted(acl.owner)) throw aclError()
+    if (!acl.protected) return false
+    // READ_CONTROL and read data, plus write data only for writers.
+    // Grants may be split between the folder and its children.
+    const required = readOnly ? 0x20001 : 0x20003
+    const objectInherit = 1, containerInherit = 2, inheritOnly = 8
+    let folder = 0, files = 0, children = 0
+    for (const { type, sid: principal, flags, mask } of acl.rules) {
+      if (!trusted(principal)) throw aclError()
+      if (!Number.isInteger(flags) || !Number.isInteger(mask) ||
+          (flags & ~(objectInherit | containerInherit | inheritOnly)) !== 0) return false
+      // Reject inherited, conditional and unknown ACEs. An explicit denial
+      // of unrelated rights (for example WRITE_DAC) does not grant access.
+      if (type === 1 && !(mask & required)) continue
+      if (type !== 0) return false
+      if (principal !== sid) continue
+      if (!(flags & inheritOnly)) folder |= mask
+      if (flags & objectInherit) files |= mask
+      if (flags & containerInherit) children |= mask
+    }
+    return (folder & files & children & required) === required
+  } catch { throw aclError() }
+}
+
 function secure(path, directory) {
   if (!win) return fs.chmodSync(path, directory ? 0o700 : 0o600)
-  sid ??= execFileSync(join(process.env.SystemRoot || 'C:\\Windows','System32','whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/S-1-[0-9-]+/i)?.[0]
-  if (!sid) throw Error('Windows SID unavailable')
-  execFileSync(join(process.env.SystemRoot || 'C:\\Windows','System32','icacls.exe'), [path, '/inheritance:r', '/grant:r',
-    '*' + sid + ':' + (directory ? '(OI)(CI)' : '') + 'F'], { stdio: 'pipe' })
+  try {
+    sid ??= execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], aclOptions)
+      .match(/S-1-\d+(?:-\d+)+/)?.[0]
+    if (!sid) throw aclError()
+    execFileSync(join(system32, 'icacls.exe'), [path, '/inheritance:r', '/grant:r',
+      '*' + sid + ':' + (directory ? '(OI)(CI)' : '') + 'F'], aclOptions)
+  } catch { throw aclError() }
 }
-// Windows files inherit (OI)(CI)F. A replacement directory at the same path
-// must earn its own cache entry before we rely on that inheritance.
-const securedDirs = new Map()
-function securedDirectory(path, stat = fs.lstatSync(path, { bigint: true })) {
-  const cached = securedDirs.get(resolve(path))
-  return cached && stat.isDirectory() && cached.dev === stat.dev && cached.ino === stat.ino
+// PowerShell inspection is expensive when listing many sessions. Share a
+// successful check only within one synchronous CLI or MCP operation. The
+// same inode can have a different owner or DACL on the next request.
+let checkedDirs
+function withDataRoot(path, options, use) {
+  const previous = checkedDirs
+  if (win) checkedDirs = new Map()
+  try { return use(dataRoot(path, options)) }
+  finally { checkedDirs = previous }
 }
-function directory(path, force = false) {
+function sameDirectory(stat, prior) {
+  return prior && stat.isDirectory() && prior.dev === stat.dev && prior.ino === stat.ino
+}
+function directory(path, root = false, { readOnly = false } = {}) {
   let created = false
-  let s = fs.lstatSync(path, { bigint: win, throwIfNoEntry: false })
+  let s = directoryStat(path)
   if (!s) {
+    if (win && readOnly) return
     try {
+      if (root) fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
       fs.mkdirSync(path, { mode: 0o700 })
       created = true
-      if (win) securedDirs.delete(resolve(path))
-    } catch (e) { if (e.code !== 'EEXIST') throw e }
-    s = fs.lstatSync(path, { bigint: win })
+    } catch (e) { if (e.code !== 'EEXIST') throw win ? aclError() : e }
+    s = directoryStat(path)
   }
-  if (!s.isDirectory() || (!win && s.uid !== process.getuid())) throw Error('Unsafe directory')
-  if (win ? !securedDirectory(path, s) : (s.mode & 0o777) !== 0o700) {
-    if (!win || created || force) secure(path, true)
-    if (win) securedDirs.set(resolve(path), s)
-  }
+  if (!s?.isDirectory() || (!win && s.uid !== process.getuid())) throw Error('Unsafe directory')
+  // Do not change permissions on an existing shared data root.
+  if (!win && root && (s.mode & 0o022)) throw Error('Shared data directory')
+  if (win) {
+    const prior = checkedDirs?.get(path)
+    if (!created && sameDirectory(s, prior) && s.ctimeNs === prior.ctimeNs && (readOnly || prior.writable)) return path
+    try {
+      if (created || !privateDirectory(path, { readOnly })) {
+        if (readOnly) throw aclError()
+        secure(path, true)
+        if (!privateDirectory(path)) throw aclError()
+      }
+      const after = directoryStat(path)
+      if (!after || !sameDirectory(after, s)) throw aclError()
+      checkedDirs?.set(path, { dev: s.dev, ino: s.ino, ctimeNs: after.ctimeNs, writable: !readOnly })
+    } catch { throw aclError() }
+  } else if ((s.mode & 0o777) !== 0o700) secure(path, true)
   return path
 }
 function regular(path, st = fs.lstatSync(path)) {
@@ -52,6 +148,10 @@ function regular(path, st = fs.lstatSync(path)) {
   return st
 }
 function readFile(path, max = 1024 ** 2) {
+  try { return readRegularFile(path, max) }
+  catch (error) { throw storageError(error) }
+}
+function readRegularFile(path, max) {
   const st = regular(path)
   if (st.size > max) throw Error('Over budget')
   const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
@@ -70,10 +170,11 @@ function readFile(path, max = 1024 ** 2) {
   } finally { fs.closeSync(fd) }
 }
 function atomic(file, data) {
+  if (win) directory(dirname(file))
   const tmp = file + '.' + randomUUID() + '.tmp'
   try {
     fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' })
-    if (!win || !securedDirectory(dirname(file))) secure(tmp, false)
+    if (!win) secure(tmp, false)
     for (let attempt = 0; ; attempt++) {
       try { fs.renameSync(tmp, file); break }
       catch (e) {
@@ -124,13 +225,11 @@ function locked(base, fn, key = '.lock', waitMs = 10000) {
 }
 const json = file => JSON.parse(readFile(file))
 const save = (file, value) => atomic(file, JSON.stringify(value))
-function dataRoot(path) {
+function dataRoot(path, options) {
   const dir = resolve(path || process.env.PLUGIN_DATA || join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-live-compact'))
   if (dir === homedir() || dir === parse(dir).root) throw Error('Use a dedicated data directory')
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  // Do not change permissions on an existing shared data root.
-  if (!win && fs.lstatSync(dir).mode & 0o022) throw Error('Shared data directory')
-  return directory(dir, true)
+  directory(dir, true, options)
+  return dir
 }
 
 function empty(id) {
@@ -215,9 +314,10 @@ function applyReads(s, data, step) {
 // replay the read journal just to learn whether hooks are enabled.
 function snapshot(root, id) {
   const dir = join(root, 'sessions')
-  if (!fs.existsSync(dir)) return empty(session(id))
-  const file = join(directory(dir), session(id) + '.json')
-  const state = fs.existsSync(file) ? json(file) : empty(id)
+  if (win) directory(root, true, { readOnly: true })
+  if (!directoryStat(dir)) return empty(session(id))
+  const file = join(directory(dir, false, { readOnly: true }), session(id) + '.json')
+  const state = directoryStat(file) ? json(file) : empty(id)
   if (state.conversationId !== id) throw Error('Session mismatch')
   return state
 }
@@ -332,7 +432,7 @@ function load(root, id, { writing, hookEnv, cleanup, warm } = {}) {
   if (state.pendingDelivery) {
     const { claim } = state.pendingDelivery
     const path = writtenMarker(join(root, 'sessions'), claim)
-    const marker = fs.lstatSync(path, { throwIfNoEntry: false })
+    const marker = directoryStat(path)
     if (marker) {
       const owner = readFile(path, 128).toString()
       if (owner && owner !== id) throw Error('Marker session mismatch')
@@ -355,6 +455,7 @@ function update(root, id, fn, hookEnv, waitMs) {
 }
 
 function editSession(root, id, fn, { hookEnv, waitMs, warm } = {}) {
+  if (win) directory(root, true)
   const dir = directory(join(root, 'sessions'))
   return locked(dir, () => {
     const cleanup = []
@@ -405,14 +506,20 @@ function editSession(root, id, fn, { hookEnv, waitMs, warm } = {}) {
 }
 
 function sessions(root) {
-  const dir = directory(join(root, 'sessions'))
-  return fs.readdirSync(dir).filter(name => name.endsWith('.json') && valid(name.slice(0, -5)))
-    .map(name => name.slice(0, -5))
+  if (win) directory(root, true, { readOnly: true })
+  const dir = join(root, 'sessions')
+  if (!directoryStat(dir)) return []
+  directory(dir, false, { readOnly: true })
+  try {
+    return fs.readdirSync(dir).filter(name => name.endsWith('.json') && valid(name.slice(0, -5)))
+      .map(name => name.slice(0, -5))
+  } catch (error) { throw storageError(error) }
 }
 
 function active(root) {
+  if (win) directory(root, true, { readOnly: true })
   const file = join(root, 'active-session.json')
-  return fs.existsSync(file) ? session(json(file).conversationId) : undefined
+  return directoryStat(file) ? session(json(file).conversationId) : undefined
 }
 
 // A global active pointer can change between adjacent calls in different
@@ -441,6 +548,6 @@ function logError(root, error) {
 }
 
 module.exports = {
-  CAP, digest, session, directory, regular, readFile, atomic, locked, json, save,
+  CAP, digest, session, directory, privateDirectory, regular, readFile, atomic, locked, json, save, withDataRoot, errorMessage,
   dataRoot, snapshot, hookSnapshot, load, update, editSession, SKIP_SAVE, reserveNonce, recordRead, flushReads, sessions, active, implicitSession, logError
 }

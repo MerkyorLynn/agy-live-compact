@@ -1260,3 +1260,144 @@ test('an unobserved transcript gap suspends pressure until new MODEL usage arriv
   assert.equal(state().occupancyValid, true)
   assert.equal(pressure(), true)
 })
+
+test('external results require a successful event, transcript and consistent server identity', t => {
+  const f = fixture(t)
+  const toolCall = { name: 'call_mcp_tool', id: 'same', args: { ToolName: 'lookup', serverName: 'Store' } }
+  const full = join(f.base, 'transcript_full.jsonl')
+  const result = 'lookup result\n'.repeat(1800)
+  const post = (event = {}, row = {}, tool = {}) => {
+    fs.writeFileSync(full, JSON.stringify({ type: 'MCP_TOOL', step_index: 12,
+      mcp_tool: { name: 'lookup', call_id: 'same', result, ...tool }, ...row }) + '\n')
+    return handle(f.root, { ...f.input, hookEventName: 'PostToolUse', stepIdx: 12, toolCall, ...event })
+  }
+  for (const failure of [{ error: 'failed' }, { toolResult: { isError: true } },
+    { toolCall: { ...toolCall, success: false } }, { toolResult: { status: 'cancelled' } },
+    ...['cancelled', 'canceled', 'error', 'failed', 'FAILED'].map(status => ({ status }))]) {
+    assert.deepEqual(post(failure), {})
+  }
+  assert.deepEqual(post({}, { isError: true }), {})
+  for (const failure of [{ isError: true }, { result: { isError: true, text: result } },
+    { result: { content: [{ type: 'text', isError: true, text: result }] } }]) {
+    assert.deepEqual(post({}, {}, failure), {})
+  }
+  for (const key of ['serverName', 'server_name', 'mcpServer', 'ServerName']) {
+    assert.deepEqual(post({}, { [key]: 'store' }), {})
+    assert.deepEqual(post({}, {}, { [key]: 'Other' }), {})
+    assert.deepEqual(post({}, {}, { result: { [key]: 'Other', text: result } }), {})
+    for (const source of [{ [key]: 'Other' }, { toolCall: { ...toolCall, [key]: 'Other' } },
+      { toolCall: { ...toolCall, args: { [key]: 'Other' } } }]) {
+      assert.deepEqual(post(source, {}, { mcpServer: 'Store' }), {})
+    }
+  }
+  assert.equal(f.state().archivedOutputs, 0)
+  assert.ok(!fs.existsSync(join(f.root, 'shadow')))
+  assert.match(post({ status: 'completed' }, { server_name: 'Store' }, { mcpServer: 'Store' }).overwriteResult,
+    /shadow:ingress:/)
+  assert.equal(f.state().archivedOutputs, 1)
+})
+
+const bypassForms = [
+  ['PowerShell compound assignment', ['$r += gh.cmd auth status', '$r+=gh.cmd auth status',
+    '$r -=gdrive ls', 'pwsh -c "$r += gh api"'], ['$r += "gh.cmd"', '$r += Write-Output gh']],
+  ['PowerShell account assignment', ['$env:AGY_ACCOUNT += "work"; acme ls',
+    '${env:AGY_ACCOUNT}+="work"; acme ls', '[string]$env:AGY_ACCOUNT += "work"; acme ls'],
+  ['[string]$r += "AGY_ACCOUNT=work"', 'Write-Host $env:AGY_ACCOUNT', '$r += "AGY_ACCOUNT=work"']],
+  ['PowerShell typed assignment', ['[string]$r = gh.cmd auth status', '[string] $r=gh.cmd auth status',
+    '[System.String]$r+=gdrive ls'], ['[string]$r = "gh.cmd"', '[string]$r = Write-Output gh']],
+  ['PowerShell scriptblock return', ['& { return gh.cmd auth status }', 'pwsh -c "& { RETURN gdrive ls }"'],
+    ['& { return "gh.cmd" }', '& { return Write-Output gh }']],
+  ['CMD condition', ['cmd /c "if 1==1 gh.cmd auth status"', 'if exist file gh.cmd auth status',
+    'cmd /c "IF /I NOT a==b gh.cmd api"', 'cmd /c "if defined VAL (gh.cmd auth status)"',
+    'cmd /c "if errorlevel 1 gdrive ls"', 'cmd /c "if 1 EQU 1 gh.cmd api"'],
+    ['cmd /c "if exist gh.cmd echo gh"', 'cmd /c "if 1==1 echo gh.cmd"', 'if exist x echo hi >gh.cmd']],
+  ['Windows directory terminator', [String.raw`Set-Location C:\work\; gh.cmd auth status`,
+    String.raw`cd \\host\share\; gdrive ls`], [String.raw`echo a\; gh status`, String.raw`cd C:\work\; echo gh`]],
+  ['xargs command', ['printf x | xargs -n 1 gh api', 'printf x | xargs -0n 1 gh api', 'xargs -0 -P 4 -I {} gdrive ls {}',
+    "sh -c 'xargs --max-args 1 -- gh api'"], ['xargs -n 1 echo gh', 'xargs -0I gh echo ok', 'xargs -I gh echo ok', 'xargs echo >gh']],
+  ['zsh precommand modifiers', ['noglob', 'nocorrect', 'command', 'builtin', 'exec', 'nocorrect noglob command']
+    .map(prefix => "zsh -c '" + prefix + " gh api user'"),
+  ["zsh -c 'noglob echo gh'", "zsh -c 'nocorrect command -v gh'", "zsh -c 'exec cat gdrive'"]]
+]
+for (const [label, skip, retain] of bypassForms) {
+  test('auth bypass at ' + label + ' only in command position', t => {
+    const f = fixture(t)
+    checkCommands(skip, retain)
+    for (const command of [...skip, ...retain]) {
+      const out = handle(f.root, { ...f.input, hookEventName: 'PreToolUse', toolCall: tool(command) })
+      assert.equal(!!out.overwrite, retain.includes(command), command)
+    }
+  })
+}
+
+test('bypassed commands never register pending file observations or change reread distance', t => {
+  const f = fixture(t)
+  const id = f.input.conversationId
+  const env = { ...f.env, AGY_LIVE_COMPACT_SKIP_COMMANDS: 'acme' }
+  for (const step of [1, 7]) {
+    update(f.root, id, s => { s.calls = step })
+    for (const cmd of ['gh.cmd auth status', 'gdrive readonly ls', 'acme file.txt',
+      'cat file.txt | gh api', 'node .gemini/plugins/foo/script.js data.txt']) {
+      const input = { ...f.input, toolCall: tool(cmd, cmd + step) }
+      assert.deepEqual(handle(f.root, { ...input, hookEventName: 'PreToolUse' }, env), {})
+      assert.deepEqual(f.state().pendingReads ?? [], [])
+      handle(f.root, { ...input, hookEventName: 'PostToolUse' }, env)
+    }
+  }
+  assert.equal(f.state().tau, 10)
+  assert.deepEqual(f.state().fileReads ?? [], [])
+})
+
+test('external MCP checks nested event failures, exit codes and server identities across content blocks', t => {
+  const f = fixture(t)
+  const full = join(f.base, 'transcript_full.jsonl')
+  const text = '{"server_name":"payload","error":"sample"}\n'.repeat(700)
+  const toolCall = { name: 'call_mcp_tool', id: 'nested', args: { serverName: 'Store', ToolName: 'lookup' } }
+  const block = extra => ({ content: [{ type: 'text', text, ...extra }] })
+  const post = (event, result = block()) => {
+    fs.writeFileSync(full, JSON.stringify({ step_index: 4, tool_call_id: toolCall.id, result }) + '\n')
+    return handle(f.root, { ...f.input, hookEventName: 'PostToolUse', stepIdx: 4, toolCall, ...event })
+  }
+  for (const event of [
+    { result: { isError: true } }, { result: { error: 'failure' } },
+    { toolResult: { result: { isError: true } } }, { tool_result: { result: { success: false } } },
+    { exit_code: 2 }, { result: { exitCode: 1 } }, { toolResult: { result: { exit_code: -1 } } },
+    { toolResult: { structuredContent: { metadata: { server_name: 'Other' } } } },
+    { result: { content: [{ type: 'text', _meta: { serverName: 'Other' } }] } }
+  ]) assert.deepEqual(post(event), {}, JSON.stringify(event))
+  for (const result of [
+    block({ server_name: 'Other' }), block({ metadata: { serverName: 'Other' } }),
+    { ...block(), _meta: { origin: { server_name: 'store' } } },
+    block({ exit_code: 9 }), block({ exitCode: 2 }), { ...block(), exit_code: 1, exitCode: 0 },
+    { ...block(), result: { error: 'failure' } }
+  ]) assert.deepEqual(post({}, result), {})
+  assert.equal(f.state().archivedOutputs, 0)
+  assert.ok(!fs.existsSync(join(f.root, 'shadow')))
+  const card = post({ result: { exit_code: 0, isError: false } }, block({ _meta: { server_name: 'Store' }, exitCode: 0 }))
+  assert.match(card.overwriteResult, /shadow:ingress:/)
+  assert.equal(get(f.root, f.input.conversationId, f.state().recent[0].target, false).data.toString(), text)
+})
+
+test('oversized auth and plugin commands bypass file tracking even beyond the wrap limit', t => {
+  const f = fixture(t)
+  const id = f.input.conversationId
+  const pad = ' '.repeat(120001)
+  const env = { ...f.env, AGY_LIVE_COMPACT_SKIP_COMMANDS: 'acme' }
+  const commands = ['gh auth status' + pad + ' file.txt', 'cat file.txt |' + pad + 'gh api user',
+    'node .gemini/plugins/foo/script.js' + pad + ' file.txt', 'acme' + pad + ' file.txt']
+  for (const step of [1, 7]) {
+    update(f.root, id, s => { s.calls = step })
+    for (const [index, command] of commands.entries()) {
+      const input = { ...f.input, toolCall: tool(command, 'oversize-' + step + '-' + index) }
+      assert.deepEqual(handle(f.root, { ...input, hookEventName: 'PreToolUse' }, env), {})
+      assert.deepEqual(f.state().pendingReads ?? [], [])
+      handle(f.root, { ...input, hookEventName: 'PostToolUse' }, env)
+    }
+  }
+  assert.equal(f.state().tau, 10)
+  assert.deepEqual(f.state().fileReads ?? [], [])
+  // Length still precludes wrapping, but a real read remains observable.
+  const toolCall = tool('cat' + pad + ' file.txt', 'long-read')
+  assert.deepEqual(handle(f.root, { ...f.input, hookEventName: 'PreToolUse', toolCall }, env), {})
+  assert.equal(f.state().pendingReads.length, 1)
+})

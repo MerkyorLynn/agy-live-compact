@@ -4,7 +4,20 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import { run, fixture, node, win } from './support.mjs'
 import { manage, paths, layout } from '../src/manager.js'
-import { json } from '../src/storage.js'
+import { directory, json, load, sessions } from '../src/storage.js'
+import { reply } from '../src/mcp-server.js'
+
+const priorPaths = paths.filter(path => path !== 'src/json-preview.js')
+
+function writePriorBundle(plugin, revision) {
+  for (const path of priorPaths) {
+    const target = join(plugin, path)
+    fs.mkdirSync(join(target, '..'), { recursive: true })
+    const bytes = run('git', ['show', revision + ':' + path], { encoding: 'buffer' })
+    assert.equal(bytes.status, 0)
+    fs.writeFileSync(target, bytes.stdout, { mode: path.startsWith('bin/') ? 0o755 : 0o644 })
+  }
+}
 
 function setup(t) {
   const { base, env, root } = fixture(t)
@@ -83,7 +96,7 @@ test('pack dry run contains only runtime files and package documentation', t => 
   const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win, env })
   assert.equal(p.status, 0, p.stderr)
   const [pack] = JSON.parse(p.stdout)
-  assert.equal(pack.id, 'agy-live-compact@0.2.4')
+  assert.equal(pack.id, 'agy-live-compact@0.2.5')
   assert.equal(json('plugin.json').version, pkg.version)
   assert.equal(fs.readFileSync('NOTICE', 'utf8').split('\n')[0], pkg.name + ' ' + pkg.version)
   for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md']) {
@@ -97,19 +110,19 @@ test('pack dry run contains only runtime files and package documentation', t => 
   assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'CHANGELOG.md', 'README.en.md'].sort())
 })
 
-test('v0.2.4 documentation, plugin, package and generated dashboard stay synchronized', () => {
-  const version = '0.2.4'
+test('v0.2.5 documentation, plugin, package and generated dashboard stay synchronized', () => {
+  const version = '0.2.5'
   for (const file of ['package.json', 'package-lock.json', 'plugin.json']) {
     assert.equal(json(file).version, version)
   }
   for (const file of ['README.md', 'README.en.md']) {
     const text = fs.readFileSync(file, 'utf8')
-    assert.match(text, /^## (?:Install|安装与检查) v0\.2\.4$/m)
+    assert.match(text, /^## (?:Install|安装与检查) v0\.2\.5$/m)
     assert.doesNotMatch(text, /(?:\/(?:Users|home|private|tmp)\/|\b[A-Z]:[\\/]|~\/|file:\/\/|\.gemini\/)/i)
     assert.match(text, /100,000/)
   }
-  assert.match(fs.readFileSync('CHANGELOG.md', 'utf8'), /^# Changelog\s+## \[0\.2\.4\]/)
-  assert.match(fs.readFileSync('src/ui/dashboard.html', 'utf8'), /"0\.2\.4"/)
+  assert.match(fs.readFileSync('CHANGELOG.md', 'utf8'), /^# Changelog\s+## \[0\.2\.5\]/)
+  assert.match(fs.readFileSync('src/ui/dashboard.html', 'utf8'), /"0\.2\.5"/)
 })
 
 test('session CLI presets, aliases and freeze survive fresh processes and keep config untouched', t => {
@@ -137,7 +150,7 @@ test('session CLI presets, aliases and freeze survive fresh processes and keep c
 test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom data dir and rejects tampering', t => {
   const { plugin, cli, invoke, root } = setup(t)
   const data = join(root, 'upgrade-data')
-  const v010Paths = paths.filter(p => !['src/external-mcp.js', 'src/penro-estimators.js', 'src/penro-rates.js', 'src/penro-read-targets.js', 'src/structure-view.js'].includes(p))
+  const v010Paths = priorPaths.filter(p => !['src/external-mcp.js', 'src/penro-estimators.js', 'src/penro-rates.js', 'src/penro-read-targets.js', 'src/structure-view.js'].includes(p))
   for (const rel of v010Paths) {
     const out = run('git', ['show', `v0.1.0:${rel}`])
     if (out.status !== 0) { t.skip('v0.1.0 tag not present in shallow checkout'); return }
@@ -155,7 +168,7 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
   const res = cli('install')
   assert.equal(res.changed, true)
   assert.equal(res.upgraded, true)
-  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.4')
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.5')
   assert.equal(json(join(plugin, 'mcp_config.json')).mcpServers['live-compact'].args.at(-1), data)
   assert.ok(cli('doctor').ok)
   assert.equal(invoke('doctor').status, 0)
@@ -163,7 +176,8 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
 
 for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c',
   'v0.2.3', 'f16baf92db9546bf3e922677044d2de4f88961f8',
-  'v0.2.4', '26ce6b93c351104030d6ed80008a130fdae471b1', '1a90c3f1ee41ff955db9b8d0f3d8d78d3b324841']) {
+  'v0.2.4', '26ce6b93c351104030d6ed80008a130fdae471b1', '1a90c3f1ee41ff955db9b8d0f3d8d78d3b324841',
+  '48c64f01f6ea0f1d5aa5714c8cfd1bb5f0fba6e2']) {
   test('verified upgrade from ' + revision + ' rejects changes and preserves the vault', t => {
     const { plugin, cli, invoke, root } = setup(t)
     const tagged = run('git', ['rev-parse', '--verify', revision + '^{commit}'])
@@ -171,13 +185,7 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
     if (revision === 'v0.2.4') assert.equal(tagged.stdout.trim(), 'ae1bea3015f66428da77493cc6d24f752a39a74c')
     const data = join(root, 'prior vault')
     const { hooks, mcp } = layout(process.platform, data)
-    for (const path of paths) {
-      const target = join(plugin, path)
-      fs.mkdirSync(join(target, '..'), { recursive: true })
-      const bytes = run('git', ['show', revision + ':' + path], { encoding: 'buffer' })
-      assert.equal(bytes.status, 0)
-      fs.writeFileSync(target, bytes.stdout, { mode: path.startsWith('bin/') ? 0o755 : 0o644 })
-    }
+    writePriorBundle(plugin, revision)
     fs.mkdirSync(data)
     fs.writeFileSync(join(data, 'keep'), 'unchanged')
     fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks, null, 2) + '\n')
@@ -214,8 +222,32 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
       assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.2')
       assert.deepEqual(fs.readdirSync(join(plugin, '..')), ['agy-live-compact'])
     }
+    if (revision.startsWith('48c64f0')) {
+      // Terminate a separate installer exactly after dest -> retired. Leave
+      // the dead lock and the new staging directory as a real crash would.
+      const crash = run(node, ['-e', `
+        const fs = require('node:fs')
+        const rename = fs.renameSync
+        fs.renameSync = (from, to) => {
+          rename(from, to)
+          if (from === process.argv[1]) process.exit(77)
+        }
+        require('./src/manager').manage(process.argv[2])
+      `, plugin, join(plugin, '../..')])
+      assert.equal(crash.status, 77, crash.stderr)
+      assert.equal(fs.existsSync(plugin), false)
+      const parent = join(plugin, '..')
+      const retired = join(parent, fs.readdirSync(parent).find(n => /^\.agy-live-compact-[a-f0-9-]{36}$/.test(n)))
+      const file = join(retired, 'src/manager.js')
+      const original = fs.readFileSync(file)
+      fs.appendFileSync(file, 'modified')
+      assert.equal(invoke('install').status, 1)
+      assert.equal(fs.existsSync(plugin), false)
+      assert.equal(fs.existsSync(retired), true)
+      fs.writeFileSync(file, original)
+    }
     assert.equal(cli('install').upgraded, true)
-    assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.4')
+    assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.5')
     assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
     assert.deepEqual(json(join(plugin, 'hooks.json')), hooks)
     assert.equal(fs.readFileSync(join(data, 'keep'), 'utf8'), 'unchanged')
@@ -278,4 +310,158 @@ test('both upgrade guides describe preset provenance and retain the six public P
     assert.deepEqual(pngEmbeds(archive[1]), pngs.slice(2), file + ' archived charts')
   }
   for (const png of pngs) assert.ok(fs.statSync(png).isFile(), png)
+})
+
+test('recovery rejects ambiguous backups and never treats staging as a retired bundle', t => {
+  const { plugin, cli, invoke, root } = setup(t)
+  const data = join(root, 'bound')
+  cli('install', '--data-dir', data)
+  const sibling = suffix => join(plugin, '..', '.agy-live-compact-' + suffix)
+  const retired = sibling('12345678-0000-4000-8000-123456789abc')
+  const other = sibling('98765432-0000-4000-8000-123456789abc')
+  const staging = sibling('A1b2C3')
+  fs.renameSync(plugin, retired)
+  fs.mkdirSync(staging)
+  fs.mkdirSync(other)
+  assert.equal(invoke('install').status, 1)
+  assert.ok(!fs.existsSync(plugin))
+  fs.rmdirSync(other)
+  assert.equal(cli('install').changed, true)
+  assert.ok(!fs.existsSync(retired))
+  assert.ok(fs.existsSync(staging))
+  assert.equal(json(join(plugin, 'mcp_config.json')).mcpServers['live-compact'].args.at(-1), data)
+  assert.equal(cli('install').changed, false)
+})
+
+for (const [method, code] of [['readdirSync', 'EACCES'], ['openSync', 'EACCES'], ['openSync', 'EPERM']]) {
+  test('session ' + method + ' ' + code + ' hides host paths and SIDs from storage, CLI and MCP', t => {
+    const { root, base, env } = fixture(t)
+    const dir = directory(join(root, 'sessions'))
+    const file = join(dir, 'one.json')
+    fs.writeFileSync(file, '{"conversationId":"one"}')
+    const path = method === 'readdirSync' ? dir : file
+    const sid = 'S-1-5-21-101-202-303-1001'
+    const message = code + ': access denied to ' + path + ' for ' + sid
+    const original = fs[method]
+    const fault = t.mock.method(fs, method, (target, ...args) => {
+      if (target === path) throw Object.assign(Error(message), { code, path })
+      return original(target, ...args)
+    })
+    const privateText = text => !text.includes(root) && !text.includes(sid)
+    assert.throws(() => method === 'readdirSync' ? sessions(root) : load(root, 'one'),
+      error => error.code === code && privateText(error.stack) && !error.path && !error.cause)
+    const { result } = reply(root, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'live_compact_dashboard' } }))
+    assert.equal(result.isError, true)
+    assert.equal(result.content[0].text, 'Local record unavailable')
+    fault.mock.restore()
+
+    const preload = join(base, 'deny.cjs')
+    fs.writeFileSync(preload, `
+      const fs = require('node:fs')
+      const method = ${JSON.stringify(method)}, original = fs[method]
+      fs[method] = (target, ...args) => {
+        if (target === ${JSON.stringify(path)}) throw Object.assign(Error(${JSON.stringify(message)}),
+          { code: ${JSON.stringify(code)}, path: target })
+        return original(target, ...args)
+      }
+    `)
+    const proc = run(node, ['--require', preload, 'bin/agy-live-compact.js', 'stats',
+      '--config-dir', base, '--data-dir', root], { env })
+    assert.equal(proc.status, 1)
+    assert.equal(proc.stdout, '')
+    assert.equal(proc.stderr.trim(), 'Local record unavailable')
+  })
+}
+
+test('CLI also sanitizes filesystem errors outside session storage', t => {
+  const { base, env } = fixture(t)
+  const config = join(base, 'S-1-5-21-101-202-303-1001')
+  fs.writeFileSync(config, 'not a directory')
+  const proc = run(node, ['bin/agy-live-compact.js', 'install', '--config-dir', config], { env })
+  assert.equal(proc.status, 1)
+  assert.equal(proc.stderr.trim(), 'Local record unavailable')
+})
+
+test('install retry cleans the verified backup left by a crash immediately after promotion', t => {
+  const { plugin, cli, root, env } = setup(t)
+  const data = join(root, 'custom')
+  const parent = join(plugin, '..')
+  if (run('git', ['rev-parse', '--verify', 'v0.2.4^{commit}']).status !== 0) return t.skip('v0.2.4 not present')
+  writePriorBundle(plugin, 'v0.2.4')
+  const { hooks, mcp } = layout(process.platform, data)
+  fs.writeFileSync(join(plugin, 'hooks.json'), JSON.stringify(hooks))
+  fs.writeFileSync(join(plugin, 'mcp_config.json'), JSON.stringify(mcp))
+  const crash = run(node, ['-e', `
+    const fs = require('node:fs')
+    const rename = fs.renameSync
+    fs.renameSync = (from, to) => {
+      rename(from, to)
+      if (to === process.argv[1]) process.exit(77)
+    }
+    require('./src/manager').manage(process.argv[2])
+  `, plugin, join(plugin, '../..')], { env })
+  assert.equal(crash.status, 77, crash.stderr)
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.2.5')
+  const retired = join(parent, fs.readdirSync(parent).find(n => /^\.agy-live-compact-[a-f0-9-]{36}$/.test(n)))
+  assert.equal(json(join(retired, 'plugin.json')).version, '0.2.4')
+  cli('install')
+  assert.ok(!fs.existsSync(retired))
+  assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
+  assert.equal(cli('install').changed, false)
+})
+
+test('uninstall removes verified retired bindings and fresh install uses the host default', t => {
+  const { plugin, root, cli } = setup(t)
+  const data = join(root, 'custom')
+  const retired = join(plugin, '..', '.agy-live-compact-12345678-0000-4000-8000-123456789abc')
+  cli('install', '--data-dir', data)
+  fs.writeFileSync(join(data, 'keep'), 'preserved')
+  fs.cpSync(plugin, retired, { recursive: true })
+  assert.equal(cli('uninstall').changed, true)
+  assert.ok(!fs.existsSync(plugin) && !fs.existsSync(retired))
+  cli('install')
+  const { hooks, mcp } = layout(process.platform)
+  assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
+  assert.deepEqual(json(join(plugin, 'hooks.json')), hooks)
+  assert.equal(fs.readFileSync(join(data, 'keep'), 'utf8'), 'preserved')
+})
+
+test('cleanup verifies a leftover backup independently and never deletes modified contents', t => {
+  const { plugin, cli, invoke } = setup(t)
+  const retired = join(plugin, '..', '.agy-live-compact-12345678-0000-4000-8000-123456789abc')
+  cli('install')
+  fs.cpSync(plugin, retired, { recursive: true })
+  const keep = join(retired, 'local-file')
+  fs.writeFileSync(keep, 'preserved')
+  for (const command of ['install', 'uninstall']) {
+    assert.equal(invoke(command).status, 1)
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'preserved')
+    assert.ok(fs.existsSync(plugin))
+  }
+})
+
+test('uninstall during a pre-promotion crash discards the verified retired tree without restoring it', t => {
+  const { plugin, root, cli } = setup(t)
+  const retired = join(plugin, '..', '.agy-live-compact-12345678-0000-4000-8000-123456789abc')
+  cli('install', '--data-dir', join(root, 'old'))
+  fs.renameSync(plugin, retired)
+  assert.deepEqual(cli('uninstall'), { changed: true, dataPreserved: true })
+  assert.ok(!fs.existsSync(plugin) && !fs.existsSync(retired))
+  cli('install')
+  assert.deepEqual(json(join(plugin, 'mcp_config.json')), layout(process.platform).mcp)
+})
+
+test('a promoted plugin keeps its own binding when the retired backup used a different one', t => {
+  const { plugin, root, cli } = setup(t)
+  const retired = join(plugin, '..', '.agy-live-compact-12345678-0000-4000-8000-123456789abc')
+  const data = join(root, 'live')
+  cli('install', '--data-dir', data)
+  fs.cpSync(plugin, retired, { recursive: true })
+  const old = layout(process.platform, join(root, 'old'))
+  fs.writeFileSync(join(retired, 'hooks.json'), JSON.stringify(old.hooks, null, 2) + '\n')
+  fs.writeFileSync(join(retired, 'mcp_config.json'), JSON.stringify(old.mcp, null, 2) + '\n')
+  cli('install')
+  assert.ok(!fs.existsSync(retired))
+  assert.deepEqual(json(join(plugin, 'mcp_config.json')), layout(process.platform, data).mcp)
 })

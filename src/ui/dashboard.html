@@ -12339,7 +12339,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   };
 
   // plugin.json
-  var version2 = "0.2.4";
+  var version2 = "0.2.5";
 
   // src/ui/app.js
   var app = new JQ({ name: "Live Compact", version: version2 }, {});
@@ -12390,7 +12390,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       if (row.snippet) label(button, "span", row.snippet, "line");
       label(button, "code", row.target);
       if (row.lines) label(button, "span", number3(row.lines) + " lines · ~" + number3(row.savedTokens) + " saved · " + (row.exitCode == null ? "MCP" : "exit " + row.exitCode), row.exitCode ? "fail" : "unit");
-      button.onclick = () => read(row.target, row.line || 1);
+      button.onclick = () => read(row.target, row.line || 1, row.charOffset ?? 0);
     }
   }
   function switchTab(name) {

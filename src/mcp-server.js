@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const { join } = require('node:path')
 const { once } = require('node:events')
 const { context } = require('./context')
-const { dataRoot } = require('./storage')
+const { dataRoot, withDataRoot, errorMessage } = require('./storage')
 
 const uri = 'ui://live-compact/dashboard.html'
 const mimeType = 'text/html;profile=mcp-app'
@@ -14,13 +14,13 @@ const selection = { conversationId: text('Copy the exact conversationId from <li
 const ranges = {
   ...selection,
   target: text('For read, copy ingress:<32 lowercase hex digits> from the card, without [shadow:…]. Optionally append #L10-L50. Use checkpoint for the latest anchor or checkpoint:<id> for one saved anchor. For find, omit to search this session or supply one exact ingress ID without a range.'),
-  query: text('Required for find. Use literal text or a slash-delimited regex such as /error|warning/i.'),
+  query: text('Use literal text or a slash-delimited regex such as /error|warning/i. Required for find. On read, optionally add the first hit from the cursor through the requested range without moving the page. Hit text starts at the match and more indicates trailing text on that line.'),
   readable: { type: 'boolean', description: 'Read a reversible JSON layout. Defaults to original text.' },
   frozen: { type: 'boolean', description: 'Configure pauses wrapping and warnings when true. Native recovery stays available.' },
   preset: { ...text('Session policy for configure. vnext aliases latest.'), enum: ['latest', 'vnext', 'paper-v1', 'experimental'] },
   offset: { type: 'integer', minimum: 1, description: 'One-based line for read or match for find. A #L range overrides this value. Resume from nextLine.' },
   limit: { type: 'integer', minimum: 1, maximum: 400, description: 'Read defaults to 120 lines, up to 400 lines and 24,000 UTF-16 units. An explicit range requests its full span up to those caps. Find defaults to 20 matches, maximum 200.' },
-  charOffset: { type: 'integer', minimum: 0, description: 'Zero-based UTF-16 position within the first line. For long lines pass nextCharOffset with nextLine as offset.' }
+  charOffset: { type: 'integer', minimum: 0, description: 'Zero-based UTF-16 position within the first line. For a find hit, use its charOffset with line as offset. For long lines pass nextCharOffset with nextLine as offset.' }
 }
 function schema(properties, actions) {
   if (!actions) return { type: 'object', properties, additionalProperties: false }
@@ -78,7 +78,11 @@ function call(root, params) {
     const id = args.conversationId ?? params._meta?.conversationId ??
       (process.env.ANTIGRAVITY_CONVERSATION_ID || undefined)
     const dashboard = tool.name === 'live_compact_dashboard'
-    const data = context(root, id, dashboard ? { action: 'overview' } : args)
+    const request = dashboard ? { action: 'overview' } : args
+    // Reads and searches record recall feedback. Only stats and overview
+    // are pure inspection and can run against a read-only vault.
+    const readOnly = request.action === 'stats' || request.action === 'overview'
+    const data = withDataRoot(root, { readOnly }, dir => context(dir, id, request))
     let summary
     if (dashboard) {
       const s = data.activeSession
@@ -88,7 +92,7 @@ function call(root, params) {
     } else summary = tool.name === 'live_compact_context' ? JSON.stringify(data) : 'Updated'
     return { content: [{ type: 'text', text: summary }], structuredContent: data }
   } catch (e) {
-    const message = e.code || e instanceof SyntaxError ? 'Local record unavailable' : e.message
+    const message = errorMessage(e)
     return { isError: true, content: [{ type: 'text', text: message.slice(0, 160) }] }
   }
 }
@@ -142,9 +146,14 @@ async function serve(root) {
 if (require.main === module) {
   const arg = process.argv.indexOf('--data-dir')
   const dir = arg < 0 ? undefined : process.argv[arg + 1]
-  const root = dataRoot(dir === '$' + '{PLUGIN_DATA}' ? undefined : dir)
-  const close = require('./hook-pipe').openLane(root)
-  process.once('exit', close)
-  serve(root).finally(close)
+  try {
+    const root = dataRoot(dir === '$' + '{PLUGIN_DATA}' ? undefined : dir, { readOnly: true })
+    const close = require('./hook-pipe').openLane(root)
+    process.once('exit', close)
+    serve(root).finally(close)
+  } catch (error) {
+    console.error(errorMessage(error))
+    process.exitCode = 1
+  }
 }
 module.exports = { uri, mimeType, tools, resource, reply }

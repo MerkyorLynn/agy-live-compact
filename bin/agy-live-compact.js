@@ -4,6 +4,7 @@ const { parseArgs } = require('node:util')
 const { join, resolve } = require('node:path')
 const { homedir } = require('node:os')
 const { manage, doctor, report } = require('../src/manager')
+const { errorMessage } = require('../src/storage')
 
 try {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -33,6 +34,6 @@ try {
     if (result.ok === false) process.exitCode = 1
   }
 } catch (error) {
-  console.error(error.message)
+  console.error(errorMessage(error))
   process.exitCode = 1
 }

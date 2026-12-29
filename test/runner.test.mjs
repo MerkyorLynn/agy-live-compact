@@ -15,10 +15,10 @@ function execute(f, command, input = '') {
   return run('/bin/sh', ['-c', wrapped], { env: f.env, input })
 }
 
-function spawnWrapped(f, command) {
+function spawnWrapped(f, command, stdin = 'ignore') {
   const toolCall = tool(command)
   const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
-  return { child: spawn('/bin/sh', ['-c', 'exec ' + wrapped], { env: f.env, stdio: ['ignore', 'pipe', 'pipe'] }), toolCall }
+  return { child: spawn('/bin/sh', ['-c', 'exec ' + wrapped], { env: f.env, stdio: [stdin, 'pipe', 'pipe'] }), toolCall }
 }
 
 async function waitForFile(path, timeout = 3000) {
@@ -29,11 +29,11 @@ async function waitForFile(path, timeout = 3000) {
   }
 }
 
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']) {
   test('forwarded ' + sig + ' flushes buffered output before the child exits', { skip: win }, async t => {
     const f = fixture(t)
     const marker = join(f.input.cwd, 'ready-' + sig)
-    const command = "trap '' INT TERM HUP; echo EARLY; echo ERRLINE >&2; touch ready-" + sig + '; sleep 2.5; echo LATE'
+    const command = "trap '' INT TERM HUP QUIT; echo EARLY; echo ERRLINE >&2; touch ready-" + sig + '; sleep 2.5; echo LATE'
     const { child } = spawnWrapped(f, command)
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
     let stdout = '', stderr = ''
@@ -468,12 +468,15 @@ test('JSON and NDJSON cards preserve verbatim streams, malformed records stay te
     [JSON.stringify(records), /JSON array \(650\) keys: id, value\nFirst: .*"id":0.*\nLast: .*"id":649/],
     [JSON.stringify({ schema: 1, records }), /JSON object keys: schema, records/],
     [lines.join('\n') + '\n', /NDJSON \(650 records\) keys: id, value\nFirst: .*\nLast: .*"id":649/],
+    ['[9007199254740993,"😀"]\n'.repeat(1200), /NDJSON \(1200 records\).*\nFirst: \[9007199254740993,"😀"\]\nLast: \[9007199254740993,"😀"\]/],
+    ['"' + '😀'.repeat(12000) + '"', /JSON string\nSample: "😀+… \[omitted\]/u],
     [lines.toSpliced(250, 1, 'broken record').join('\n'), /#L1 /]
   ]
   for (const [data, expected] of inputs) {
     fs.writeFileSync(join(f.input.cwd, 'records'), data)
     const out = execute(f, 'cat records')
     assert.match(out.stdout, expected)
+    assert.ok(!out.stdout.includes('�'))
     const target = f.state().recent[0].target
     assert.equal(get(f.root, f.input.conversationId, target, false).data.toString(), data)
   }
@@ -513,3 +516,112 @@ test('wrapped commands honor the caller policy across a different runner environ
   assert.equal(f.state().occupancyValid, false)
   assert.equal(f.state().preset, 'latest')
 })
+
+test('a signal inside spawn is forwarded once and listeners are removed on success and launch failure', t => {
+  const f = fixture(t)
+  const script = `
+    const assert = require('node:assert/strict')
+    const { EventEmitter } = require('node:events')
+    const { PassThrough } = require('node:stream')
+    const names = ['SIGINT', 'SIGTERM', 'SIGHUP']
+    if (process.platform !== 'win32') names.push('SIGQUIT')
+    const counts = () => names.map(n => process.listenerCount(n))
+    const before = counts()
+    let fail = false
+    const sent = []
+    require('node:child_process').spawn = () => {
+      assert.deepEqual(counts(), before.map(n => n + 1))
+      if (fail) throw Error('launch failed')
+      process.emit('SIGTERM')
+      const child = new EventEmitter()
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.kill = signal => {
+        sent.push(signal)
+        child.stdout.end('x'.repeat(20000))
+        child.stderr.end('err')
+        child.emit('exit', 0, null)
+        child.emit('close', 0, null)
+      }
+      return child
+    }
+    const { run } = require('./src/shell-runner')
+    const config = { command: 'echo', conversationId: 'local-session', call: 'test' }
+    ;(async () => {
+      await run(config)
+      assert.deepEqual(sent, ['SIGTERM'])
+      assert.deepEqual(counts(), before)
+      fail = true
+      await assert.rejects(run(config), /launch failed/)
+      assert.deepEqual(counts(), before)
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `
+  const p = run(node, ['-e', script], { env: f.env })
+  assert.equal(p.status, 0, p.stderr)
+  assert.equal(p.stdout, 'x'.repeat(20000))
+  assert.equal(p.stderr, 'err')
+  assert.equal(f.state().archivedOutputs, 0)
+})
+
+test('stdin ignore gives read immediate EOF even when the caller keeps stdin open',
+  { skip: win, timeout: 4000 }, async t => {
+    const f = fixture(t)
+    f.env.AGY_LIVE_COMPACT_STDIN_IGNORE = '1'
+    const { child } = spawnWrapped(f, 'if read value; then echo input; else echo EOF; fi', 'pipe')
+    t.after(() => child.stdin.destroy())
+    let text = ''
+    child.stdout.on('data', data => { text += data })
+    assert.equal((await once(child, 'close'))[0], 0)
+    assert.equal(text, 'EOF\n')
+  })
+
+test('opt-in streaming shows both channels before host input, with no duplicate output or receipt',
+  { skip: win, timeout: 5000 }, async t => {
+    const f = fixture(t)
+    f.env.AGY_LIVE_COMPACT_STREAM_AFTER_MS = '75'
+    const body = 'live\n'.repeat(4000)
+    fs.writeFileSync(join(f.input.cwd, 'stream'), body)
+    const { child, toolCall } = spawnWrapped(f, 'cat stream; echo ready >&2; read value; echo "$value"; cat stream', 'pipe')
+    t.after(() => child.stdin.destroy())
+    const closed = once(child, 'close')
+    let stdout = '', stderr = ''
+    child.stdout.on('data', b => { stdout += b })
+    child.stderr.on('data', b => { stderr += b })
+    await Promise.all([once(child.stdout, 'data'), once(child.stderr, 'data')])
+    assert.equal(child.exitCode, null)
+    child.stdin.end('continue\n')
+    assert.equal((await closed)[0], 0)
+    assert.equal(stdout, body + 'continue\n' + body)
+    assert.equal(stderr, 'ready\n')
+    assert.deepEqual(f.hook('PostToolUse', { toolCall }), {})
+    assert.equal(f.state().archivedOutputs, 0)
+    assert.equal(f.state().retained, 1)
+    for (const setting of ['0', '-1', 'invalid', '10000']) {
+      f.env.AGY_LIVE_COMPACT_STREAM_AFTER_MS = setting
+      assert.match(execute(f, 'cat stream').stdout, /shadow:ingress:/)
+    }
+  })
+
+test('default and configured grace preserve late writes on inherited pipes', { skip: win }, t => {
+  const f = fixture(t)
+  for (const [grace, delay] of [[undefined, '0.38'], ['1400', '0.9']]) {
+    if (grace) f.env.AGY_LIVE_COMPACT_CLOSE_GRACE_MS = grace
+    const p = execute(f, "trap '' HUP; echo early; (sleep " + delay + "; echo late; echo final >&2) & exit 23")
+    assert.equal(p.status, 23)
+    assert.equal(p.stdout, 'early\nlate\n')
+    assert.match(p.stderr, /final\n$/)
+  }
+})
+
+test('an infinite background writer is cut off at the byte bound even with a long grace',
+  { skip: win, timeout: 5000 }, async t => {
+    const f = fixture(t)
+    f.env.AGY_LIVE_COMPACT_CLOSE_GRACE_MS = '3000'
+    const { child } = spawnWrapped(f, "trap '' HUP; (sleep 0.08; exec yes) & exit 23")
+    const start = performance.now()
+    let bytes = 0
+    child.stdout.on('data', chunk => { bytes += chunk.length })
+    assert.equal((await once(child, 'close'))[0], 23)
+    assert.equal(bytes, 256 * 1024)
+    assert.ok(performance.now() - start < 1500)
+  })

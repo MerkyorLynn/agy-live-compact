@@ -8,6 +8,7 @@ const { archive, makeTarget, RECORD } = require('./shadow')
 const { CAP, dataRoot, load, update, logError, recordRead } = require('./storage')
 const { MIN_INGRESS, mayOffload, tokens, policyEnv } = require('./penro-policy')
 const { isPureRead } = require('./penro-read-targets')
+const { structured } = require('./json-preview')
 const { stage, consume } = require('./receipts')
 
 const win = process.platform === 'win32'
@@ -21,7 +22,8 @@ const PLUGIN_DIR_RE = /(?:^|[\\/])\.gemini[\\/]+(?:config[\\/]+)?plugins[\\/]+[^
 const WIN_EXT_RE = /\.(?:exe|cmd|bat|ps1|com)$/i
 const assignment = /^[A-Za-z_]\w*\+?=/
 const account = /^(?:(?:\$env:)?AGY_ACCOUNT|\$\{env:AGY_ACCOUNT\})\s*\+?=/i
-const psVariable = /^\$(?:(?:\w+:)?\w+|\{[^}]+\})$/
+const psType = /^\[[\w.]+(?:\[\])?\]$/
+const psVariable = /^(?:\[[\w.]+(?:\[\])?\])?\$(?:(?:\w+:)?\w+|\{[^}]+\})$/
 const directoryCommand = /^(?:cd|chdir|pushd|popd|set-location|push-location|pop-location)$/i
 
 function normalizeCommandName(raw) {
@@ -87,11 +89,12 @@ function *splitSegments(line, shell, cwd, outer) {
         }
         // A backtick is an escape in PowerShell, a command substitution in sh.
         const tick = c === '\x60' && ps
-        // The host can escape separators before selecting the shell. Keep
-        // those literal in both outer scans, without stripping Windows paths.
+        // Preserve host-escaped separators (echo a\; ...), but a trailing
+        // Windows path separator does not escape a PowerShell terminator.
         const slash = c === '\\' && (shell === 'sh'
           ? !quote || /["\\$\x60\n\r]/.test(next)
-          : outer && !quote && /[;&|<>]/.test(next))
+          : outer && !quote && /[;&|<>]/.test(next) &&
+            !(/^[a-z]:|\\/i.test(word) || directoryCommand.test(words[0]?.value)))
         const caret = c === '^' && !quote && (cmd || cmdPayloadIndex >= 0)
         if (next && (tick || slash || caret)) {
           if (next === '\n' || next === '\r') {
@@ -129,14 +132,15 @@ function *splitSegments(line, shell, cwd, outer) {
         else if (ps && next === quote) { word += c; i++ }
         else quote = ''
         i++
-      } else if (c === '=' && next !== '=' && ps &&
-          ((!words.length && psVariable.test(word)) ||
-           (start < 0 && words.length === 1 && psVariable.test(words[0].value)))) {
-        // PowerShell allows any spacing around '='. Keep the RHS as a
-        // separate command position without splitting ordinary option values.
+      } else if (ps && ((c === '=' && next !== '=') || ('+-*/%'.includes(c) && next === '=') ||
+          (c === '?' && line.startsWith('??=', i))) &&
+          psVariable.test(start < 0 ? words.at(-1)?.value : word)) {
+        // Normalize assignment operators only after a variable. The RHS
+        // begins a new command position even with no surrounding spaces.
         finish()
-        words.push({ value: '=', raw: '=', start: i })
-        i++
+        const op = c === '=' ? '=' : c === '?' ? '??=' : c + '='
+        words.push({ value: '=', raw: op, start: i })
+        i += op.length
       } else if (c === '"' || (c === "'" && shell !== 'cmd')) {
         if (cmdOptions && /^\/[ck]$/i.test(word)) finish() // attached /C"..."
         if (start < 0) start = i
@@ -157,7 +161,7 @@ function *splitSegments(line, shell, cwd, outer) {
         redirect = /^(?:&>>?|<<<|<<-?|[<>]&|>>|>\||<>|[<>])/.exec(line.slice(i))[0]
         i += redirect.length
       } else if ('&|\r\n'.includes(c) || (c === ';' && shell !== 'cmd') ||
-          (c === '(' && (shell !== 'cmd' || (!words.length && start < 0))) ||
+          (c === '(' && (!cmd || (start < 0 && (!words.length || /^@?(?:if|else)$/i.test(words[0].value))))) ||
           (c === ')' && shell !== 'cmd') ||
           (ps && (c === '{' || c === '}'))) {
         finish()
@@ -225,13 +229,14 @@ function *splitSegments(line, shell, cwd, outer) {
 }
 
 const prefixes = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '.', 'source'])
-const wrappers = new Set(['command', 'builtin', 'exec', 'nohup', 'time', 'timeout', 'nice', 'sudo', 'call', 'env'])
+const wrappers = new Set(['command', 'builtin', 'exec', 'noglob', 'nocorrect', 'xargs', 'nohup', 'time', 'timeout', 'nice', 'sudo', 'call', 'env'])
 const optionValues = {
   env: /^(?:-[ua]|--unset|--argv0)$/,
   timeout: /^(?:-[ks]|--kill-after|--signal)$/,
   sudo: /^(?:-[ugphtCrDT]|--user|--group|--prompt|--host|--chdir|--command-timeout)$/,
   nice: /^(?:-n|--adjustment)$/,
   time: /^(?:-[fo]|--format|--output)$/,
+  xargs: /^(?:-[0oprtx]*[aEdIJLnPRSs]|--arg-file|--delimiter|--max-args|--max-chars|--max-procs|--process-slot-var)$/,
   exec: /^-a$/
 }
 const interpreters = /^(?:node(?:js)?|bun|deno|pythonw?(?:\d+(?:\.\d+)?)?|py|ruby|perl|php)$/
@@ -279,16 +284,37 @@ function changeDirectory(scope, name, args, i) {
   scope.cwd = literalPath(args[i], scope.cwd)
 }
 
+// CMD IF consumes a predicate before the executable. Keep both operands
+// (including a path named gh.cmd) out of the command position.
+function conditionalHead(args, i) {
+  if (/^\/i$/i.test(args[i])) i++
+  if (/^not$/i.test(args[i])) i++
+  if (/^(?:exist|defined|errorlevel|cmdextversion)$/i.test(args[i])) return i + 2
+  if (args[i]?.includes('==')) return i + (args[i].endsWith('==') ? 2 : 1)
+  if (/^(?:==|equ|neq|lss|leq|gtr|geq)$/i.test(args[i + 1])) return i + 3
+  if (args[i + 1]?.startsWith('==')) return i + 2
+}
+
 // Inspect only executable positions. A script's arguments and the targets of
 // inspection commands such as "command -v" must not disable wrapping.
-function commandHead({ words, scope }, line, extra, nested) {
+function commandHead({ words, scope }, line, extra, nested, shell) {
   const args = words.map(w => w.value)
   let i = 0
   while (i < args.length) {
     const token = args[i++].replace(/^@/, '')
-    if (prefixes.has(token)) continue
-    if (account.test(token) || (/^\$(?:env:AGY_ACCOUNT|\{env:AGY_ACCOUNT\})$/i.test(token) && args[i]?.startsWith('='))) return true
+    if (/^if$/i.test(token)) {
+      const head = conditionalHead(args, i)
+      if (head !== undefined) { i = head; continue }
+    }
+    if (shell === 'ps' && /^return$/i.test(token)) {
+      if (/^["']/.test(words[i]?.raw)) return false
+      continue
+    }
+    if (shell === 'ps' && psType.test(token) && psVariable.test(args[i])) continue
+    if (prefixes.has(token) || (shell === 'cmd' && /^else$/i.test(token))) continue
+    if (account.test(token)) return true
     if (psVariable.test(token) && args[i] === '=') {
+      if (/\$(?:env:AGY_ACCOUNT|\{env:AGY_ACCOUNT\})$/i.test(token)) return true
       if (/^["']/.test(words[i + 1]?.raw)) return false
       i++
       continue
@@ -404,7 +430,7 @@ function shouldSkipWrap(command, env = process.env, cwd) {
     if (depth >= 12 || budget.remaining < 0) return true
     const nested = (body, mode, cwd) => inspect(body, mode, cwd, depth + 1, budget)
     for (const segment of splitSegments(line, shell, dir, depth === 0)) {
-      if (commandHead(segment, line, extra, nested)) return true
+      if (commandHead(segment, line, extra, nested, shell)) return true
     }
     return false
   }
@@ -413,17 +439,24 @@ function shouldSkipWrap(command, env = process.env, cwd) {
   return inspect(command, 'sh', cwd) || inspect(command, 'ps', cwd)
 }
 
-function wrap(input, dataDir, env = process.env) {
-  const { id, name, args } = input.toolCall || {}
+function commandPlan(input, env = process.env) {
+  const args = input.toolCall?.args
   const command = args?.CommandLine
-  if (name !== 'run_command' || !id || args?.IsDaemon === true || typeof command !== 'string' ||
-      !command.trim() || command.includes('\0') || command.length > (win ? 8000 : 120000)) return {}
-  if (trivial.test(command.trim()) && !/[;&|<>\n$()]|\x60|\s-(?:\w*v|[-]verbose)/.test(command)) return {}
+  // Read tracking needs the bypass decision even when a wrapper cannot fit.
+  if (typeof command !== 'string' || !command.trim() || command.includes('\0')) return
   const base = input.cwd || input.workspacePaths?.[0] || process.cwd()
   const dir = args.Cwd || args.WorkingDirectory || '.'
-  if (typeof base !== 'string' || !isAbsolute(base) || typeof dir !== 'string') return {}
+  if (typeof base !== 'string' || !isAbsolute(base) || typeof dir !== 'string') return
   const cwd = resolve(base, dir)
-  if (shouldSkipWrap(command, env, cwd)) return {}
+  return { command, cwd, bypass: shouldSkipWrap(command, env, cwd) }
+}
+
+function wrap(input, dataDir, env = process.env, plan = commandPlan(input, env)) {
+  const { id, name, args } = input.toolCall || {}
+  if (!plan || plan.bypass || name !== 'run_command' || !id || args?.IsDaemon === true) return {}
+  const { command, cwd } = plan
+  if (command.length > (win ? 8000 : 120000)) return {}
+  if (trivial.test(command.trim()) && !/[;&|<>\n$()]|\x60|\s-(?:\w*v|[-]verbose)/.test(command)) return {}
   const config = { dataDir, conversationId: input.conversationId, call: id, cwd, modelName: input.modelName,
     hookPolicy: policyEnv(env) }
   // The outer shell must never evaluate substitutions in the original command.
@@ -436,34 +469,11 @@ function wrap(input, dataDir, env = process.env) {
 }
 
 const diagnostic = /\b(?:err(?:ors?)?|fail(?:ed|ures?|ing)?|warn(?:ings?)?|fatal|panic|exception|traceback|not ok|denied|assertion|timeout)\b|[a-z](?:Error|Exception)\b|^\s*at /i
-// Validate the whole stream, including NDJSON records outside the sample.
-function structured(text) {
-  if (!/^\s*[[{]/.test(text)) return
-  const sample = v => JSON.stringify(v).slice(0, 500)
-  const keys = v => v && typeof v === 'object' ? Object.keys(v).slice(0, 32).join(', ').slice(0, 500) : ''
-  try {
-    const obj = JSON.parse(text)
-    if (Array.isArray(obj)) {
-      if (!obj.length) return 'JSON array (0)'
-      return 'JSON array (' + obj.length + ') keys: ' + keys(obj[0]) +
-        '\nFirst: ' + sample(obj[0]) + '\nLast: ' + sample(obj.at(-1))
-    }
-    return 'JSON object keys: ' + keys(obj) + '\nSample: ' + text.trimStart().slice(0, 1000)
-  } catch { /* Try a stream of objects. */ }
-  let count = 0, first, last, schema
-  for (const [line] of text.matchAll(/[^\n]+/g)) {
-    if (!line.trim()) continue
-    if (!line.trimStart().startsWith('{')) return
-    try {
-      const record = JSON.parse(line)
-      schema ??= keys(record)
-    } catch { return }
-    last = line.slice(0, 500)
-    first ??= last
-    count++
-  }
-  if (count > 1) return 'NDJSON (' + count + ' records) keys: ' + schema +
-    '\nFirst: ' + first + '\nLast: ' + last
+
+function clip(row, start, end) {
+  if (/[\uDC00-\uDFFF]/.test(row[start])) start++
+  if (/[\uDC00-\uDFFF]/.test(row[end])) end--
+  return row.slice(start, end)
 }
 
 function preview(command, data, target, exitCode) {
@@ -475,12 +485,12 @@ function preview(command, data, target, exitCode) {
     if (end < 0) end = text.length
     const row = text.slice(p, end)
     const prefix = '#L' + ++lines + ' '
-    if (lines <= 3) head.push(prefix + row.slice(0, 128))
+    if (lines <= 3) head.push(prefix + clip(row, 0, 128))
     if (notes.length < 12) {
       const pos = row.search(diagnostic)
-      if (pos >= 0) notes.push(prefix + row.slice(Math.max(0, pos - 44), pos + 116))
+      if (pos >= 0) notes.push(prefix + clip(row, Math.max(0, pos - 44), pos + 116))
     }
-    tail.push(prefix + row.slice(-128))
+    tail.push(prefix + clip(row, Math.max(0, row.length - 128), row.length))
     if (tail.length > 3) tail.shift()
     p = end + 1
   }
@@ -503,15 +513,23 @@ function preview(command, data, target, exitCode) {
 }
 
 function launch(command, cwd) {
-  const options = { cwd, stdio: ['inherit', 'pipe', 'pipe'] }
+  const stdin = process.env.AGY_LIVE_COMPACT_STDIN_IGNORE === '1' ? 'ignore' : 'inherit'
+  const options = { cwd, stdio: [stdin, 'pipe', 'pipe'] }
   if (win) return spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], options)
   const shell = process.platform === 'darwin' && fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh'
   return spawn(shell, ['-c', command], options)
 }
 
+function milliseconds(value, fallback, max = 0x7fffffff) {
+  const ms = Number(value)
+  return Number.isSafeInteger(ms) && ms > 0 ? Math.min(ms, max) : fallback
+}
+
 async function run(config) {
   const { dataDir, conversationId: id, call, command, cwd } = config
-  const child = launch(command, cwd)
+  const grace = milliseconds(process.env.AGY_LIVE_COMPACT_CLOSE_GRACE_MS, 750, 3000)
+  const streamAfter = milliseconds(process.env.AGY_LIVE_COMPACT_STREAM_AFTER_MS, 0)
+  let child, pendingSignal, streamTimer, result
   let size = 0, chunks = []
   const blocked = new Set()
   const drainThrough = new Map()
@@ -522,7 +540,7 @@ async function run(config) {
   function forward(out, data) {
     if (out.write(data)) return
     const stream = out === process.stdout ? child.stdout : child.stderr
-    if (exited && withinTail(stream)) return
+    if (exited || stream.destroyed) return
     // Node can resume child pipes on exit, even during an existing drain.
     stream.pause()
     if (blocked.has(stream)) return
@@ -535,25 +553,27 @@ async function run(config) {
   function flush() {
     // Once either channel streams, neither may return to capture or be archived.
     if (!chunks) return
-    for (const [out, data] of chunks) forward(out, data)
+    const buffered = chunks
     chunks = null
+    for (const [out, data] of buffered) forward(out, data)
   }
-  const forwards = new Map()
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    const fn = () => {
-      // Preserve partial output before the cancellation/timeout kills the tool process.
-      flush()
-      child.kill(signal)
-    }
-    process.on(signal, fn)
-    forwards.set(signal, fn)
+  function closePipe(pipe) {
+    pipe.unref?.()
+    pipe.destroy()
   }
-  for (const [stream, out] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
+  function capture(stream, out) {
     stream.on('data', data => {
+      if (exited && !withinTail(stream)) {
+        // Even a fast consumer must not keep a background writer alive.
+        // Only this pipe exhausted its allowance. Keep draining its sibling.
+        const extra = stream.bytesRead - drainThrough.get(stream)
+        flush()
+        if (extra < data.length) forward(out, data.subarray(0, data.length - extra))
+        closePipe(stream)
+        return
+      }
       size += data.length
-      // The exit allowance also bounds capture. Otherwise a late writer can
-      // queue an entire RECORD before forward() ever applies backpressure.
-      if (chunks && size <= RECORD && (!exited || withinTail(stream))) {
+      if (chunks && size <= RECORD) {
         chunks.push([out, data])
         return
       }
@@ -561,30 +581,51 @@ async function run(config) {
       forward(out, data)
     })
   }
-  const [code, signal] = await new Promise((resolve, reject) => {
-    child.once('error', reject)
-    child.once('close', (...args) => resolve(args))
-    child.once('exit', (code, signal) => {
-      exited = true
-      // Drain the foreground tail from Node and the OS even if the consumer is
-      // paused. Bound read-ahead per pipe so a live writer still sees backpressure.
-      for (const pipe of [child.stdout, child.stderr]) {
-        drainThrough.set(pipe, pipe.bytesRead + 256 * 1024)
-        pipe.resume()
+  const forwards = new Map()
+  try {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
+    if (!win) signals.push('SIGQUIT')
+    for (const name of signals) {
+      const fn = () => {
+        flush()
+        if (!child) pendingSignal ??= name
+        else if (!exited) child.kill(name)
       }
-      // Closing the input pipes never discards writes already queued on our outputs.
-      closeTimer = setTimeout(() => {
+      process.on(name, fn)
+      forwards.set(name, fn)
+    }
+    child = launch(command, cwd)
+    capture(child.stdout, process.stdout)
+    capture(child.stderr, process.stderr)
+    if (streamAfter && chunks) streamTimer = setTimeout(flush, streamAfter)
+    result = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (...args) => resolve(args))
+      child.once('exit', (status, reason) => {
+        exited = true
+        clearTimeout(streamTimer)
+        if (reason) flush()
+        // Drain the foreground tail even under backpressure. The deadline
+        // never renews, and each pipe can read at most 256 KiB more.
         for (const pipe of [child.stdout, child.stderr]) {
-          pipe.unref?.()
-          pipe.destroy()
+          drainThrough.set(pipe, pipe.bytesRead + 256 * 1024)
+          pipe.resume()
         }
-        resolve([code, signal])
-      }, 200)
+        closeTimer = setTimeout(() => {
+          if (!chunks || reason) flush()
+          closePipe(child.stdout)
+          closePipe(child.stderr)
+          resolve([status, reason])
+        }, grace)
+      })
+      if (pendingSignal) child.kill(pendingSignal)
     })
-  }).finally(() => {
+  } finally {
+    clearTimeout(streamTimer)
     clearTimeout(closeTimer)
-    for (const [signal, fn] of forwards) process.off(signal, fn)
-  })
+    for (const [name, fn] of forwards) process.off(name, fn)
+  }
+  const [code, signal] = result
   process.exitCode = code ?? (128 + (constants.signals[signal] || 0))
   let root
   try {
@@ -633,4 +674,4 @@ if (require.main === module) {
     process.exitCode = 127
   })
 }
-module.exports = { wrap, shouldSkipWrap, structured, preview, run }
+module.exports = { commandPlan, wrap, shouldSkipWrap, structured, preview, run }

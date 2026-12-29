@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.5] - 2026-12-29
+
+- Keep original JSON and NDJSON tokens in shell and external MCP previews. Leave failed, cancelled or mismatched MCP results inline.
+- Recognize more auth and plugin command positions in PowerShell, CMD, xargs and zsh. Exclude bypassed commands from reread estimates.
+- Verify Windows directory privacy before changing permissions and after repairs. Recover verified custom data bindings after interrupted upgrades.
+- Forward signals during launch, bound post-exit draining and add optional EOF and delayed streaming controls.
+- Return UTF-16 columns and lengths for each find match. Jump to the match in the dashboard and optionally include a hit on a sequential read.
+
 ## [0.2.4] - 2026-12-28
 
 - Preserve the latest hook policy across delayed shell completions. Deduplicate retries and recover unacknowledged warnings and recovery directories.

@@ -59,7 +59,7 @@ for (const conversation of [true, false]) {
     }
     const init = await request('ui/initialize')
     assert.equal(init.params.appInfo.name, 'Live Compact')
-    assert.equal(init.params.appInfo.version, '0.2.4')
+    assert.equal(init.params.appInfo.version, '0.2.5')
     const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
     await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
       hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
@@ -134,8 +134,21 @@ for (const conversation of [true, false]) {
     }
     el('query').value = '/err/i'
     el('search').click()
-    await inspect('find', { hits: [{ target, snippet: 'Error', line: 21 }] })
+    await inspect('find', { hits: [
+      { target, snippet: 'Error', line: 21, charOffset: 24001, matchLength: 3 },
+      { target, snippet: 'Error again', line: 21, charOffset: 53022, matchLength: 3 }
+    ] })
     assert.match(el('rows').textContent, /#L21Error/)
+    el('rows').lastChild.click()
+    const jump = await inspect('read', { lines: [{ line: 21, text: 'Error again' }],
+      nextLine: 21, nextCharOffset: 77022 })
+    assert.equal(jump.target, target)
+    assert.equal(jump.offset, 21)
+    assert.equal(jump.charOffset, 53022)
+    el('more').click()
+    const more = await inspect('read', { lines: [{ line: 21, text: 'tail' }] })
+    assert.equal(more.offset, 21)
+    assert.equal(more.charOffset, 77022)
     el('anchors').click()
     assert.match(el('rows').textContent, /Milestone/)
     el('session').value = 'beta'
