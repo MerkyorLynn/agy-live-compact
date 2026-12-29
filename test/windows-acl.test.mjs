@@ -13,8 +13,10 @@ test.beforeEach(resetPolicyEnv)
 const require = createRequire(import.meta.url)
 const childProcess = require('node:child_process')
 const user = 'S-1-5-21-101-202-303-1001'
+const administrators = 'S-1-5-32-544'
+const users = 'S-1-5-32-545'
 const grant = { sid: user, flags: 3, type: 0, mask: 0x12019f } // no WRITE_DAC
-const good = { user, owner: user, protected: true, rules: [grant, { ...grant, sid: 'S-1-5-18' }] }
+const good = { user, admin: false, owner: user, protected: true, rules: [grant, { ...grant, sid: 'S-1-5-18' }] }
 
 function windows(t, inspect, mutate) {
   const root = fs.mkdtempSync(join(tmpdir(), "private ' [directory]-"))
@@ -24,10 +26,14 @@ function windows(t, inspect, mutate) {
   t.mock.method(childProcess, 'execFileSync', (exe, args, options) => {
     const command = basename(exe)
     calls.push(command)
+    assert.equal(options.timeout, 15000)
     if (command === 'whoami.exe') return '"user","' + user + '"'
     if (command === 'powershell.exe') {
-      assert.ok(args.at(-1).includes('GetAccessControl'))
-      assert.ok(!args.at(-1).includes(root))
+      assert.deepEqual(args.slice(0, -1), ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+      const script = Buffer.from(args.at(-1), 'base64').toString('utf16le')
+      assert.ok(script.includes('GetAccessControl($env:AGY_ACL_PATH'))
+      assert.match(script, /admin = .*\.IsInRole\(.*::Administrator\)/)
+      assert.ok(!script.includes(root))
       return JSON.stringify(inspect(options.env.AGY_ACL_PATH))
     }
     assert.equal(command, 'icacls.exe')
@@ -88,10 +94,47 @@ test('Windows checks changed ACLs on the same directory on the very next MCP req
       const denied = request()
       assert.equal(denied.isError, true)
       assert.equal(denied.content[0].text, 'Cannot verify private Windows permissions')
+      assert.ok(calls.splice(0).every(c => c === 'powershell.exe'))
       assert.throws(() => storage.directory(path), sanitized)
+      assert.deepEqual(calls.splice(0), change.owner ? ['powershell.exe'] : ['powershell.exe', 'icacls.exe'])
     }
   }
-  assert.ok(calls.every(c => c === 'powershell.exe'))
+})
+
+test('an elevated admin can tighten an existing Administrators-owned Windows temp directory', t => {
+  let acl = { ...good, admin: true, owner: administrators, protected: false,
+    rules: [{ ...grant, sid: users, flags: 19 }] }
+  const { root, calls, storage } = windows(t, () => acl, path => {
+    assert.equal(path, root)
+    acl = { ...acl, protected: true, rules: [{ ...grant, mask: 0x1f01ff }] }
+  })
+  assert.throws(() => storage.dataRoot(root, { readOnly: true }), sanitized)
+  assert.deepEqual(calls.splice(0), ['powershell.exe'])
+  assert.equal(storage.dataRoot(root), root)
+  assert.deepEqual(calls, ['powershell.exe', 'icacls.exe', 'powershell.exe'])
+})
+
+test('Windows rejects untrusted owners without attempting to change their permissions', t => {
+  let acl
+  const { root, calls, storage } = windows(t, () => acl)
+  for (const change of [{ owner: administrators, admin: false }, { owner: administrators, admin: 'true' },
+    { owner: users, admin: true }, { owner: 'S-1-5-21-1-2-3-4', admin: true }]) {
+    acl = { ...good, ...change }
+    assert.throws(() => storage.directory(root), sanitized)
+    assert.deepEqual(calls.splice(0), ['powershell.exe'])
+  }
+})
+
+test('Windows rejects explicit group grants on read and when they survive a repair', t => {
+  let acl
+  const { root, calls, storage } = windows(t, () => acl, () => {})
+  for (const sid of [users, administrators]) {
+    acl = { ...good, admin: true, rules: [...good.rules, { ...grant, sid }] }
+    assert.throws(() => storage.directory(root, false, { readOnly: true }), sanitized)
+    assert.deepEqual(calls.splice(0), ['powershell.exe'])
+    assert.throws(() => storage.directory(root), sanitized)
+    assert.deepEqual(calls.splice(0), ['powershell.exe', 'icacls.exe', 'powershell.exe'])
+  }
 })
 
 test('read-only Windows grants suffice for stats and dashboard inspection but not writes', t => {

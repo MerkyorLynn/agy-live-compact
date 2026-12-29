@@ -15,7 +15,7 @@ function session(s) {
   return s
 }
 const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
-const aclOptions = { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 5000 }
+const aclOptions = { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 15000 }
 const aclError = () => Error('Cannot verify private Windows permissions')
 const unavailable = 'Local record unavailable'
 function errorMessage(error) {
@@ -34,8 +34,9 @@ function storageError(error) {
 let sid
 // Use numeric SIDs and the raw DACL, including any non-standard ACEs. Pass
 // the literal path as data, never as part of the PowerShell program.
-const inspectAcl = `
+const inspectAcl = Buffer.from(`
 $ErrorActionPreference = 'Stop'
+$id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $sections = [System.Security.AccessControl.AccessControlSections]'Owner,Access'
 $acl = [System.IO.Directory]::GetAccessControl($env:AGY_ACL_PATH, $sections)
 $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
@@ -43,9 +44,10 @@ $rules = @(foreach ($ace in $raw.DiscretionaryAcl) {
   @{ sid = $ace.SecurityIdentifier.Value; type = [int]$ace.AceType
      flags = [int]$ace.AceFlags; mask = $ace.AccessMask }
 })
-@{ user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+@{ user = $id.User.Value
+   admin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
    owner = $raw.Owner.Value; protected = $acl.AreAccessRulesProtected; rules = $rules } |
-   ConvertTo-Json -Depth 4 -Compress`
+   ConvertTo-Json -Depth 4 -Compress`, 'utf16le').toString('base64')
 
 function directoryStat(path) {
   try { return fs.lstatSync(path, { bigint: win, throwIfNoEntry: false }) }
@@ -58,14 +60,16 @@ function privateDirectory(path, { readOnly = false } = {}) {
   if (!win) return stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700
   try {
     const output = execFileSync(join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoProfile', '-NonInteractive', '-Command', inspectAcl],
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', inspectAcl],
       { ...aclOptions, env: { ...process.env, AGY_ACL_PATH: path } })
     const acl = JSON.parse(output)
-    if (!/^S-1-\d+(?:-\d+)+$/.test(acl.user) || (sid && sid !== acl.user) ||
+    if (typeof acl.user !== 'string' || !/^S-1-\d+(?:-\d+)+$/.test(acl.user) || (sid && sid !== acl.user) ||
         !acl.owner || typeof acl.protected !== 'boolean' || !Array.isArray(acl.rules)) throw aclError()
     sid = acl.user
     const trusted = principal => principal === sid || principal === 'S-1-5-18'
-    if (!trusted(acl.owner)) throw aclError()
+    // Elevated tokens can default to Administrators as owner. Never allow it as a grant.
+    const adminOwner = acl.admin === true && acl.owner === 'S-1-5-32-544'
+    if (!trusted(acl.owner) && !adminOwner) throw aclError()
     if (!acl.protected) return false
     // READ_CONTROL and read data, plus write data only for writers.
     // Grants may be split between the folder and its children.
@@ -73,8 +77,7 @@ function privateDirectory(path, { readOnly = false } = {}) {
     const objectInherit = 1, containerInherit = 2, inheritOnly = 8
     let folder = 0, files = 0, children = 0
     for (const { type, sid: principal, flags, mask } of acl.rules) {
-      if (!trusted(principal)) throw aclError()
-      if (!Number.isInteger(flags) || !Number.isInteger(mask) ||
+      if (!trusted(principal) || !Number.isInteger(flags) || !Number.isInteger(mask) ||
           (flags & ~(objectInherit | containerInherit | inheritOnly)) !== 0) return false
       // Reject inherited, conditional and unknown ACEs. An explicit denial
       // of unrelated rights (for example WRITE_DAC) does not grant access.
