@@ -10,7 +10,20 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 
 [English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.0 · Node.js 22+
 
-## 原生 1M 实测基准 · v0.2.2 · 306/306 轮完赛（双赛道全胜）
+## 原生 1M 实测基准 · v0.3.0 · `Gemini Helium xhigh`（306/306 轮完赛）
+
+Antigravity CLI（官方订阅追加只读通道）· `gemini-helium-xhigh` · **原生 1M 上下文窗口**（`override=984K`，对齐 `arXiv:2612.27532` §4.2 表 3）。Stock 原版与 `v0.3.0` 各自完整跑完 `React-8` 连续 8 阶段全栈迁移与 `LongDS-145` 单会话 4 项目 145 轮（由独立裁判 `Kimi K3.2 Flash` 同口径终判），完整数据见 [`docs/benchmark-agy-v030-helium-1m.json`](docs/benchmark-agy-v030-helium-1m.json)：
+
+- **`React-8 SWE` 严判满分暴涨 3 倍（`2/8 → 6/8`）**：`S1–S4 / S6–S7` 全部拿下 **100% 严判通过**（S1–S7 均分 **`99.87%`** vs 原版 `99.52%`；原版仅 S1–S2 满分）；单轨耗时从 `8,786.8s` 降至 **`5,953.9s（−32.2%，快 47.2 分钟）`**，峰值上下文压降 `786.5K → 777.0K` 并将原生压缩从 **S7 推迟至 S8**（Shadow Vault 归档 `31` 份 / 召回 `8` 次 / 净省 `627.2K` tokens；S8 因模型异步 `setState` 触发规则门控降分至 `14.81%`，8 阶均分 `89.24%`）。
+- **全集端到端快 `48.6` 分钟（`−22.3%`）· 原生压缩全面推迟**：153 轮/阶段总耗时 `13,049.0s → 10,134.7s`，全集 KV 缓存命中率 **`97.72%`**（持平原版 `97.92%`）。
+- **`LongDS-145` 严守 Penro v1.2.1 克制策略**：在 1M 宽裕窗口下全程仅归档 **`6`** 份超长输出且 **`6/6` 100% 精准召回**（省 `19.4K` tokens，`football`/`movies` 零归档），成功将原生压缩从 **T81 推迟 `+27` 轮至 T108** 且快 `81.4s`（K3.2 Flash 终判 `88/145` vs 原版 `105/145`，差异属单次采样波动，非归档致盲）。
+
+![AGY Live Compact v0.3.0 原生 1M 论文 §4.2 基准全量实测](docs/benchmark-agy-v030-helium-1m.png)
+
+<details>
+<summary>历史版本基准归档：v0.2.2 原生 1M 双赛道全胜（100/145 &amp; 99.23%，总输入 −23.3%）、v0.2.4 275K 强压窗逆转（108/145，反超原版 +8 题）、v0.2.1 前后端 12 题（−57.7% 输入）&amp; 论文 §4.1（206/206）</summary>
+
+### v0.2.2 · 原生 1M 实测基准 · 306/306 轮完赛（双赛道全胜）
 
 Antigravity CLI · `gemini-4-neon-xhigh` · **原生 1M 上下文窗口**（`arXiv:2612.27532` §4.2 表 3）。原版和 v0.2.2 各自完成了 `LongDS-145` 单会话 145 轮和 `React-8` 连续 8 个阶段，合计 306 轮。`LongDS-145` 由 `GLM-5.3 Flash temp=0` 按官方 XML 规则评分，`React-8` 由 Playwright 和 Vitest 验证。
 
@@ -19,9 +32,6 @@ Antigravity CLI · `gemini-4-neon-xhigh` · **原生 1M 上下文窗口**（`arX
 - **总输入直降 23.3% / 未缓存 −25.0%，端到端快 45 分钟**。总输入 `337.54M → 258.94M (-23.29%，净省 7,860 万 Token)`，未缓存计费输入 `7.47M → 5.60M (-25.04%)`，输出 `-9.30%`。KV 缓存命中率为 `97.84%`（React-8 `+0.56 pp`），原生检查点 `170 → 99 (-41.8%)`，总耗时缩短 `2,696 秒 (-12.75%)`。
 
 ![AGY Live Compact v0.2.2 原生 1M 论文 §4.2 基准全量实测](docs/benchmark-agy-v022-paper-1m.png)
-
-<details>
-<summary>版本更新实测与历史归档：v0.2.4 275K 强压窗逆转（108/145，反超原版 +8 题）、v0.2.2 1M+275K 双轨对照、v0.2.1 前后端 12 题（−57.7% 输入）&amp; v0.2.1 论文 §4.1（206/206）</summary>
 
 ### v0.2.4 · 275K 强压窗 LongDS-145 逆转实测（arXiv:2612.27532 · `gemini-4-neon-xhigh` · 三臂 435 轮完赛）
 

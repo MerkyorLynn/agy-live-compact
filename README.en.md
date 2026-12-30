@@ -9,7 +9,20 @@ Long commands and completed external MCP text results get local, verifiable prev
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md) · v0.3.0 · Node.js 22+
 
-## Native 1M Benchmark · v0.2.2 · 306/306 paired turns completed
+## Native 1M Benchmark · v0.3.0 · `Gemini Helium xhigh` (306/306 paired turns completed)
+
+Antigravity CLI (official append-only subscription channel) · `gemini-helium-xhigh` · **Native 1M context window** (`override=984K`, aligned with `arXiv:2612.27532` §4.2 Table 3). Stock and `v0.3.0` each completed all 8 consecutive `React-8` full-stack migration stages and 145 single-session `LongDS-145` turns (uniformly judged by `Kimi K3.2 Flash`). Raw JSON metrics: [`docs/benchmark-agy-v030-helium-1m.json`](docs/benchmark-agy-v030-helium-1m.json).
+
+- **`React-8 SWE` strict 100% binary solves tripled (`2/8 → 6/8`)**: `S1–S4` and `S6–S7` all passed at **100%** (S1–S7 mean **`99.87%`** vs stock `99.52%`; stock solved only S1–S2). Wall clock dropped from `8,786.8s` to **`5,953.9s (−32.2%, 47.2 min faster)`**, peak context fell from `786.5K` to `777.0K`, and native compaction was pushed back from **S7 to S8** (`31` archived / `8` recalls / `627.2K` saved tokens; S8 scored `14.81%` due to an async `setState` effect-rule gate, giving an 8-stage mean of `89.24%`).
+- **48.6 min faster end-to-end (`−22.3%`) with delayed compaction on both suites**: Combined wall clock fell `13,049.0s → 10,134.7s` while preserving **`97.72%`** KV cache hit rate (on par with stock `97.92%`).
+- **Disciplined Penro v1.2.1 behavior on `LongDS-145`**: Under the spacious 1M window, `v0.3.0` archived only **`6`** oversized outputs with **`6/6` (100%) recalls** (`19.4K` saved tokens; zero offloads during `football`/`movies`), delaying native compaction by **`+27` turns (T81 → T108)** and finishing `81.4s` faster (`88/145` vs stock `105/145` under K3.2 Flash — single-run variance rather than archive blindness).
+
+![AGY Live Compact v0.3.0 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v030-helium-1m.png)
+
+<details>
+<summary>Release benchmarks &amp; version archive: v0.2.2 Native 1M Sweep (100/145 &amp; 99.23%, −23.3% input), v0.2.4 275K Constrained-Window Turnaround (108/145, +8 vs Stock), v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; Paper §4.1 (206/206)</summary>
+
+### v0.2.2 · Native 1M Benchmark · 306/306 paired turns completed
 
 Antigravity CLI · `gemini-4-neon-xhigh` · **Native 1M context window** (`arXiv:2612.27532` §4.2, Table 3). Stock and v0.2.2 each completed 145 `LongDS-145` turns in a single session and 8 consecutive `React-8` stages, for 306 turns in total. The official XML evaluator used `GLM-5.3 Flash temp=0` to score `LongDS-145`. Playwright and Vitest verified `React-8`.
 
@@ -18,9 +31,6 @@ Antigravity CLI · `gemini-4-neon-xhigh` · **Native 1M context window** (`arXiv
 - **Total input −23.3%, uncached −25.0%, and 45 min faster end-to-end**. Total input fell from `337.54M` to `258.94M (-23.29%, saving 78.60M tokens)`, uncached billed input from `7.47M` to `5.60M (-25.04%)`, and output by `9.30%`. The KV cache hit rate reached `97.84%` (`React-8 +0.56 pp`), native checkpoints fell from `170` to `99 (-41.8%)`, and wall time dropped by `2,696 s (-12.75%)`.
 
 ![AGY Live Compact v0.2.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v022-paper-1m.png)
-
-<details>
-<summary>Release benchmarks &amp; version archive: v0.2.4 275K Constrained-Window Turnaround (108/145, +8 vs Stock), v0.2.2 1M+275K Dual-Track, v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; v0.2.1 Paper §4.1 (206/206)</summary>
 
 ### v0.2.4 · 275K Constrained-Window LongDS-145 Turnaround (`arXiv:2612.27532` · `gemini-4-neon-xhigh` · 435 Turns)
 

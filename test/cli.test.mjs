@@ -288,9 +288,10 @@ function pngEmbeds(text) {
     .filter(src => /\.png$/i.test(src))
 }
 
-test('both upgrade guides describe preset provenance and retain the six public PNG embeds', () => {
+test('both upgrade guides describe preset provenance and retain the seven public PNG embeds', () => {
   const pngs = [
-    'docs/penro-v120-parity-matrix.png',
+    'docs/penro-v121-parity-matrix.png',
+    'docs/benchmark-agy-v030-helium-1m.png',
     'docs/benchmark-agy-v022-paper-1m.png',
     'docs/benchmark-agy-v024-275k-longds145.png',
     'docs/benchmark-agy-v022-paper-1m-275k.png',
