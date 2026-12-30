@@ -1,7 +1,7 @@
 # Live Compact × Penro Loop
 
 <p align="center">
-  <img src="docs/penro-v120-parity-matrix.png" alt="Live Compact × Penro Loop v1.2.0 Capability Matrix" width="100%">
+  <img src="docs/penro-v121-parity-matrix.png" alt="Live Compact × Penro Loop v1.2.1 4-Repo Capability Alignment Matrix" width="100%">
 </p>
 
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
