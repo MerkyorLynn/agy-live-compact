@@ -8,7 +8,7 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.0 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.1 · Node.js 22+
 
 ## 原生 1M 实测基准 · v0.3.0 · `Gemini Helium xhigh`（306/306 轮完赛）
 
@@ -69,6 +69,11 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通�
 
 </details>
 
+## v0.3.1
+
+Windows 上多个进程同时初始化数据目录或 `sessions` 时，权限检查遇到冲突会最多重试 5 次。
+每次重试先检查已有权限，其他进程已完成授权时无需重复写入。目录被替换时立即停止。
+
 ## v0.3.0
 
 预警和 L1 归档共用同一个窗口上限。若插件设置为 500K、宿主上限为 200K、制动余量为 12K，
@@ -88,7 +93,7 @@ Windows 可复用已验证的私有目录，升级中断后可验证旧版本并
 开始实时输出后不再生成归档卡片。`AGY_LIVE_COMPACT_CLOSE_GRACE_MS` 控制命令退出后
 等待剩余输出的时间，默认 750 毫秒，最长 3,000 毫秒，每条管道最多再读取 256 KiB。
 
-## 安装与检查 v0.3.0
+## 安装与检查 v0.3.1
 
 安装前请先审查源码和命令权限。使用 Node.js 22 或更高版本，按需运行以下命令。
 
@@ -114,7 +119,7 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 私有目录，放在插件之外。默认优先使用宿主的 `PLUGIN_DATA`，缺失时使用
 宿主的默认用户插件数据目录。在外部终端运行 stats 或 doctor 时，
 如果宿主使用了不同目录，请传相同的 `--data-dir`。安装时指定的覆盖路径在两端生效。
-再次运行 `install` 可校验并升级未修改的 v0.2.3 或 v0.2.4，保留原数据目录。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
+再次运行 `install` 可校验并升级未修改的 v0.2.3、v0.2.4、v0.2.5 或 v0.3.0，保留原数据目录。检测到本地修改时拒绝覆盖或卸载。卸载保留数据。
 
 **权限与隐私** 仅在可信工作区启用。PreToolUse 改写命令时显式返回
 `decision: "allow"`，可能改变宿主的逐条审批行为。完整输出可能包含密钥。

@@ -207,15 +207,28 @@ function directory(path, root = false, { readOnly = false } = {}) {
   if (win) {
     const prior = checkedDirs?.get(path)
     if (!created && sameDirectory(s, prior) && s.ctimeNs === prior.ctimeNs && (readOnly || prior.writable)) return path
-    try {
-      if (created || !privateDirectory(path, { readOnly })) {
-        if (readOnly) throw aclError()
-        secure(path, true)
+    const checkIdentity = () => {
+      const current = directoryStat(path)
+      if (!current || !sameDirectory(current, s)) throw aclError()
+      return current
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // A sibling may have finished securing this directory before the lock.
+        if ((created && attempt === 0) || !privateDirectory(path, { readOnly })) {
+          if (readOnly) throw aclError()
+          secure(path, true)
+        }
+        break
+      } catch {
+        if (readOnly || attempt >= 5) throw aclError()
+        checkIdentity()
+        Atomics.wait(delay, 0, 0, 15 * (attempt + 1) + (process.pid % 11))
+        checkIdentity()
       }
-      const after = directoryStat(path)
-      if (!after || !sameDirectory(after, s)) throw aclError()
-      checkedDirs?.set(path, { dev: s.dev, ino: s.ino, ctimeNs: after.ctimeNs, writable: !readOnly })
-    } catch { throw aclError() }
+    }
+    const after = checkIdentity()
+    checkedDirs?.set(path, { dev: s.dev, ino: s.ino, ctimeNs: after.ctimeNs, writable: !readOnly })
   } else if ((s.mode & 0o777) !== 0o700) secure(path, true)
   return path
 }

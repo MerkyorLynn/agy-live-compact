@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1] - 2026-12-30
+
+- Fix a Windows race when multiple processes initialize the data or sessions directory. Retry ACL checks up to five times, reuse a verified grant, and stop immediately if the directory changes identity.
+- Verify unmodified v0.3.0 installations during upgrades and preserve the data directory.
+
 ## [0.3.0] - 2026-12-29
 
 - Full Penro Loop v1.2.1 alignment. `latest` and `vnext` retain the cumulative archive-miss brake. Only `experimental` decays misses by 0.9.

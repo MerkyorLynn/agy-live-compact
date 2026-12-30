@@ -38,7 +38,7 @@ test('stdio discovery, typed resource, exact pane visibility and empty launch', 
     ['resources/read', { uri }], ['tools/list'], call(pane, {}))
   assert.deepEqual(init.capabilities, { tools: {}, resources: {} })
   assert.equal(init.protocolVersion, '2025-06-18')
-  assert.equal(init.serverInfo.version, '0.3.0')
+  assert.equal(init.serverInfo.version, '0.3.1')
   assert.deepEqual(resources.resources, [{ uri, mimeType, name: 'Live Compact Dashboard',
     _meta: { ui: { prefersBorder: false } } }])
   assert.deepEqual(read.contents, [{ uri, mimeType, text: fs.readFileSync('src/ui/dashboard.html', 'utf8') }])

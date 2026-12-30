@@ -149,7 +149,7 @@ priorReleases.push({
 })
 
 // v0.2.5 (1e0dca9) added the verbatim JSON preview module.
-priorReleases.push({
+const v025 = {
   matcher: '*',
   digests: { ...v024Digests, 'README.md': 'ae24ed299000d229', 'NOTICE': 'e026a59f26504f74',
     'plugin.json': 'd674d357ba2b0b97', 'bin/agy-live-compact.js': '5d9aa1dd8bbce7b6',
@@ -158,7 +158,23 @@ priorReleases.push({
     'src/manager.js': '464dbc6fc292b7da', 'src/mcp-server.js': '39954d90cd7448d6',
     'src/shell-runner.js': 'eb396cf60fc10c0e', 'src/storage.js': '0a9e973284440cfa',
     'src/ui/app.js': '251ee8b14b5f07bd', 'src/ui/dashboard.html': 'e6227a7aeb42cb1f' }
-})
+}
+priorReleases.push(v025)
+
+// v0.3.0 (0bd1c50) and the benchmark READMEs on main (b5aec46 and c5b5021).
+for (const readme of ['df4f7143f12116bc', 'cdec2be4b0bd5416', '07fac8f77dcd5b87']) {
+  priorReleases.push({
+    matcher: '*',
+    digests: { ...v025.digests, 'README.md': readme, 'NOTICE': 'bf59cd6f0a984677',
+      'plugin.json': '7d3ff5a743559df8', 'bin/run-node.sh': '5be747df0abb786d',
+      'src/context.js': '151a808f2ff2f7ea', 'src/external-mcp.js': 'e7a071082ffb4724',
+      'src/hook-cli.js': 'e827b9274fb69b9d', 'src/hook-pipe.js': '33fb50390facd561',
+      'src/manager.js': '1c41b24ef00d4f0e', 'src/penro-estimators.js': 'e50ab7c5f7df634a',
+      'src/penro-policy.js': '1cc81f6de4e918d2', 'src/penro-rates.js': 'c0c9c5297151a5dd',
+      'src/storage.js': '42d5d217de0ba721', 'src/telemetry.js': 'bcd6a66e52ea19a5',
+      'src/ui/app.js': '5c840d34ca0afed4', 'src/ui/dashboard.html': '077c9c90ba80a6fb' }
+  })
+}
 
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))

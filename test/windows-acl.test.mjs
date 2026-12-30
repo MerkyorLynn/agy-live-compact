@@ -16,11 +16,13 @@ const user = 'S-1-5-21-101-202-303-1001'
 const grant = (rights = 'FA', flags = 'OICI', trustee = user) => `(A;${flags};${rights};;;${trustee})`
 const good = 'D:P' + grant()
 const readOnly = { readOnly: true }
+const attempts = (...actions) => Array(6).fill(actions).flat()
 
 function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), "private ' [directory]-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const calls = []
+  const wait = t.mock.method(Atomics, 'wait', () => {})
   const restores = new Map()
   const denied = () => { throw Error('ERROR_ACCESS_DENIED ' + root + ' ' + user) }
   const exec = t.mock.method(childProcess, 'execFileSync', (exe, args) => {
@@ -88,7 +90,7 @@ function windows(t, inspect, mutate, { sid = user, whoami, find } = {}) {
     const request = (action = 'overview') => reply(root, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: action === 'overview' ? 'live_compact_app_inspect' : 'live_compact_context',
         arguments: { action, conversationId: 'one' } } })).result
-    return { root, calls, storage, request, stats: () => report(root, root) }
+    return { root, calls, wait, storage, request, stats: () => report(root, root) }
   } finally { Object.defineProperty(process, 'platform', platform) }
 }
 
@@ -198,7 +200,7 @@ test('Windows sanitizes a failed restore and removes its temporary file', t => {
     if (action === '/restore') throw Error('restore failed ' + path + ' ' + user)
   })
   assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls, ['whoami', '/save', '/inheritance:r', '/save', '/restore'])
+  assert.deepEqual(calls, ['whoami', ...attempts('/save', '/inheritance:r', '/save', '/restore')])
 })
 
 test('Windows rejects foreign trustees even when they survive a successful grant', t => {
@@ -211,7 +213,7 @@ test('Windows rejects foreign trustees even when they survive a successful grant
     assert.throws(() => storage.dataRoot(root, readOnly), sanitized)
     assert.deepEqual(calls.splice(0), ['/save'])
     assert.throws(() => storage.dataRoot(root), sanitized)
-    assert.deepEqual(calls.splice(0), ['/save', '/inheritance:r', '/save', '/restore', '/save'])
+    assert.deepEqual(calls.splice(0), attempts('/save', '/inheritance:r', '/save', '/restore', '/save'))
   }
 })
 
@@ -242,6 +244,29 @@ test('Windows secures a new data root before its first readback and checks it on
   assert.deepEqual(calls.splice(0), ['whoami', '/inheritance:r', '/save'])
   assert.equal(storage.dataRoot(child), child)
   assert.deepEqual(calls, ['/save'])
+})
+
+test('Windows retries a contended first readback without repeating the grant', t => {
+  let busy = true
+  const { root, storage, calls, wait } = windows(t, () => {
+    if (busy) { busy = false; throw Error('sharing violation') }
+    return good
+  }, () => {})
+  const dir = join(root, 'sessions')
+  assert.equal(storage.directory(dir), dir)
+  assert.deepEqual(calls, ['whoami', '/inheritance:r', '/save', '/save'])
+  assert.deepEqual(wait.mock.calls.map(c => c.arguments[3]), [15 + (process.pid % 11)])
+})
+
+test('Windows rejects a directory swap during a failed grant without retrying', t => {
+  const { root, storage, calls, wait } = windows(t, () => good, path => {
+    fs.renameSync(path, path + '-old')
+    fs.mkdirSync(path)
+    throw Error('sharing violation')
+  })
+  assert.throws(() => storage.dataRoot(join(root, 'data')), sanitized)
+  assert.deepEqual(calls, ['whoami', '/inheritance:r'])
+  assert.equal(wait.mock.callCount(), 0)
 })
 
 test('Windows metadata access denial does not reveal the directory in stats errors', t => {
@@ -360,7 +385,7 @@ test('Windows never uses or caches partial, malformed or missing whoami results'
   const { root, calls, storage } = windows(t, () => good, undefined, { whoami: () => csv })
   for (csv of ['', `"${user}","broken"`, `"user","${user}junk"`, '"user","S-1-5"', '"user","BA"']) {
     assert.throws(() => storage.dataRoot(root), sanitized)
-    assert.deepEqual(calls.splice(0), ['whoami'])
+    assert.deepEqual(calls.splice(0), attempts('whoami'))
   }
   csv = `"host\\last, first","${user}"\r\n`
   assert.equal(storage.dataRoot(root), root)
@@ -379,18 +404,19 @@ test('Windows cleans up partial saves and sanitizes missing, corrupt and failed 
   }, () => { data = null })
   for (data of [null, undefined, '', 'not SDDL', good + '\r\n' + good, Buffer.from([0xff, 0xfe, 0x44])]) {
     assert.throws(() => storage.dataRoot(root), sanitized)
-    assert.deepEqual(calls.splice(0), data === null ? ['whoami', '/save'] : ['/save'])
+    assert.deepEqual(calls.splice(0), data === null ? ['whoami', ...attempts('/save')] : attempts('/save'))
   }
   data = 'D:' + grant()
   assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls, ['/save', '/inheritance:r', '/save'])
+  assert.deepEqual(calls, ['/save', '/inheritance:r', ...attempts('/save')])
 })
 
 test('Windows retries verification after a failed grant without caching the insecure directory', t => {
   let acl = 'D:' + grant()
-  const { root, calls, storage } = windows(t, () => acl)
+  const { root, calls, storage, wait } = windows(t, () => acl)
   assert.throws(() => storage.dataRoot(root), sanitized)
-  assert.deepEqual(calls.splice(0), ['whoami', '/save', '/inheritance:r'])
+  assert.deepEqual(calls.splice(0), ['whoami', ...attempts('/save', '/inheritance:r')])
+  assert.deepEqual(wait.mock.calls.map(c => c.arguments[3]), [15, 30, 45, 60, 75].map(ms => ms + (process.pid % 11)))
   acl = good
   assert.equal(storage.dataRoot(root), root)
   assert.deepEqual(calls, ['/save'])

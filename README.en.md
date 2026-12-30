@@ -7,7 +7,7 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.3.0 · Node.js 22+
+and the global view. [中文](README.md) · v0.3.1 · Node.js 22+
 
 ## Native 1M Benchmark · v0.3.0 · `Gemini Helium xhigh` (306/306 paired turns completed)
 
@@ -65,6 +65,13 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 con
 
 </details>
 
+## v0.3.1
+
+On Windows, concurrent processes initializing the data or `sessions` directory
+retry permission checks up to five times. Each retry checks whether another
+process already secured the directory. If the directory changes identity, the
+operation stops immediately.
+
 ## v0.3.0
 
 Warnings and L1 offloading now share one ceiling. With a 500K plugin setting
@@ -88,7 +95,7 @@ Once streaming starts, the command keeps its live output without an archive card
 `AGY_LIVE_COMPACT_CLOSE_GRACE_MS` controls the post-exit wait (750 ms by default,
 up to 3,000 ms), with a 256 KiB limit per pipe.
 
-## Install v0.3.0
+## Install v0.3.1
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -117,7 +124,7 @@ private data directory outside the plugin. Install with an explicit override
 to bind both hooks and MCP to it. Otherwise the host provides `PLUGIN_DATA`
 with the standard user plugin data directory as fallback. If the host
 uses another directory, pass it to `stats` or `doctor` with `--data-dir` in a
-separate terminal. Run `install` again to upgrade an unmodified v0.2.3 or v0.2.4
+separate terminal. Run `install` again to upgrade an unmodified v0.2.3, v0.2.4, v0.2.5 or v0.3.0
 installation and keep its data directory. Modified files block replacement and removal. Uninstall preserves data.
 
 **Trust boundary** Enable only in trusted workspaces. Rewriting PreToolUse returns
