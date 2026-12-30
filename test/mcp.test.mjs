@@ -38,7 +38,7 @@ test('stdio discovery, typed resource, exact pane visibility and empty launch', 
     ['resources/read', { uri }], ['tools/list'], call(pane, {}))
   assert.deepEqual(init.capabilities, { tools: {}, resources: {} })
   assert.equal(init.protocolVersion, '2025-06-18')
-  assert.equal(init.serverInfo.version, '0.2.5')
+  assert.equal(init.serverInfo.version, '0.3.0')
   assert.deepEqual(resources.resources, [{ uri, mimeType, name: 'Live Compact Dashboard',
     _meta: { ui: { prefersBorder: false } } }])
   assert.deepEqual(read.contents, [{ uri, mimeType, text: fs.readFileSync('src/ui/dashboard.html', 'utf8') }])
@@ -411,7 +411,7 @@ test('stats, overview, dashboard and checkpoint writes preserve the last hook po
   const plain = { ...f, env: { ...f.env } }
   Object.assign(f.env, { AGY_CLI_AUTO_COMPACT_OVERRIDE: '258K', AGY_LIVE_COMPACT_MIN_TOKENS: '9000',
     AGY_LIVE_COMPACT_WARN_TOKENS: '213000', PENRO_PRESET: 'paper-v1',
-    AGY_LIVE_COMPACT_SKIP_COMMANDS: 'private-command' })
+    AGY_LIVE_COMPACT_BILLING_MODE: 'flat', AGY_LIVE_COMPACT_SKIP_COMMANDS: 'private-command' })
   append(f.input, model(1, 180000, 0))
   f.hook('PreInvocation', { invocationNum: 0 })
   const prior = f.state()
@@ -425,6 +425,8 @@ test('stats, overview, dashboard and checkpoint writes preserve the last hook po
     assert.equal(s.thresholdTokens, 9000)
     assert.equal(s.checkpointWarnTokens, 213000)
     assert.equal(s.preset, 'paper-v1')
+    assert.equal(s.billingRegime, 'flat')
+    assert.deepEqual(s.priceRates, [10, 1, 25])
     assert.equal(s.hookPolicy, undefined)
   }
   assert.match(dashboard.content[0].text, /180000 \/ 258000/)

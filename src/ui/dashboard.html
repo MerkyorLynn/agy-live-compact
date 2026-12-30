@@ -12339,7 +12339,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   };
 
   // plugin.json
-  var version2 = "0.2.5";
+  var version2 = "0.3.0";
 
   // src/ui/app.js
   var app = new JQ({ name: "Live Compact", version: version2 }, {});
@@ -12425,7 +12425,8 @@ container holding the app. Specify either width or maxWidth, and either height o
     $("pressure").value = current2 ? s2.promptTokens || 0 : 0;
     $("pressure").classList.toggle("high", current2 && s2.promptTokens >= s2.checkpointWarnTokens);
     put("watermark", s2.disabled ? "Automatic offloads, notices and recovery paused" : s2.frozen ? "Archiving and warnings paused" : !current2 ? "Waiting for post-checkpoint usage" : "Checkpoint warning at " + number3(s2.checkpointWarnTokens) + " tokens");
-    put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens");
+    const billing = s2.billingRegime?.replaceAll("_", " ");
+    put("threshold", "Penro · " + number3(s2.thresholdTokens) + " tokens" + (billing ? " · " + billing : ""));
   }
   async function configure(settings) {
     const id = selected;

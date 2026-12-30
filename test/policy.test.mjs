@@ -51,11 +51,11 @@ test('ceiling precedence, decimal shorthand and invalid values control all physi
   const host = 'AGY_CLI_AUTO_COMPACT_OVERRIDE'
   const plugin = 'AGY_LIVE_COMPACT_CEILING'
   for (const observedCeiling of [undefined, 31999, -12, 64000.5, '100000', Infinity]) {
-    assert.equal(economics({ observedCeiling }).ceiling, 450000)
+    assert.equal(economics({ observedCeiling }).ceiling, 170000)
   }
   const s = { observedCeiling: 40000, observedCeilingStep: 3, lastCheckpointStep: 3,
     observedCeilingModel: 'test', latestModel: 'test' }
-  assert.equal(economics(s).ceiling, 450000)
+  assert.equal(economics(s).ceiling, 170000)
   process.env[plugin] = '32K'
   assert.equal(economics(s).ceiling, 32000)
   assert.equal(economics(s).brakingMargin, 11200)
@@ -71,19 +71,20 @@ test('ceiling precedence, decimal shorthand and invalid values control all physi
   assert.equal(worthOffloading({ promptTokens: 244500 }, details), true)
   for (const [v, expected] of [['1M', 1000000], [' 275k ', 275000], ['0.5m', 500000], ['123456', 123456]]) {
     process.env[plugin] = v
-    assert.equal(economics(s).ceiling, expected)
+    assert.equal(economics(s, { [plugin]: v }).ceiling, expected)
+    assert.equal(economics(s).ceiling, Math.min(expected, 258000))
     assert.equal(economics(s).checkpointWarnTokens, Math.min(expected, 258000) - 12000)
   }
   delete process.env[plugin]
   process.env[host] = '1'
-  assert.equal(economics(s).ceiling, 450000)
+  assert.equal(economics(s).ceiling, 170000)
 })
 
 test('a larger plugin window cannot lift either warning bound past the native window', () => {
   const env = { AGY_LIVE_COMPACT_CEILING: '1M', AGY_CLI_AUTO_COMPACT_OVERRIDE: '258K' }
   for (const [requested, expected] of [['1', 185760], ['980000', 246000], ['220000', 220000]]) {
     const p = economics({}, { ...env, AGY_LIVE_COMPACT_WARN_TOKENS: requested })
-    assert.equal(p.ceiling, 1000000)
+    assert.equal(p.ceiling, 258000)
     assert.equal(p.checkpointWarnTokens, expected)
   }
 })
@@ -134,7 +135,7 @@ test('one feedback entry per source and turn across serialization, including nat
   assert.deepEqual(economics(s), before)
   assert.equal(s.recallHits, 1)
   assert.equal(s.reused, 1)
-  observeInvocation(s, { promptTokens: 100 }, true, false)
+  observeInvocation(s, { promptTokens: 100 }, true)
   observeRecall(s, { target })
   assert.equal(bank(s).archiveMisses, 3)
   assert.equal(s.recallHits, 2)
@@ -149,12 +150,12 @@ test('a saturated turn retains the first 256 IDs without replaying evicted feedb
   assert.equal(s.recentReads[0], '0')
   assert.equal(s.recallHits, 256)
   assert.equal(bank(s).archiveMisses, 256)
-  observeInvocation(s, {}, true, false)
+  observeInvocation(s, {}, true)
   observeRecall(s, { target: '0' })
   assert.equal(s.recallHits, 257)
 })
 
-test('latest decays only after an evaluated turn without a miss and leaves baseline evidence intact', () => {
+test('only experimental decays archive feedback across user turns', () => {
   for (const preset of ['latest', 'vnext', 'paper-v1', 'experimental']) {
     const est = new SessionEstimators(preset)
     est.observeStep(1000, 12000)
@@ -173,35 +174,36 @@ test('latest decays only after an evaluated turn without a miss and leaves basel
     assert.equal(est.getTau(), boosted)
     est.observeStep(1010, 12000)
     est.onUserTurn()
-    const decay = preset === 'paper-v1' ? 1 : 0.9
-    assert.equal(est.archiveMisses, decay)
-    assert.equal(est.getTau(), 10 + (boosted - 10) * decay)
+    assert.equal(est.archiveMisses, 1)
+    assert.equal(est.getDoneMissRate(), 1)
+    assert.equal(est.getTau(), boosted)
     assert.equal(est.getDonePaybackTau(), 10)
     assert.equal(est.getOffloadPrior(), 0.1)
   }
 })
 
-test('replaying the same model step does not manufacture working turns', () => {
+test('replaying the same model step preserves cumulative feedback and counts only new samples', () => {
   let s = { preset: 'latest', calls: 1, modelStep: 1 }
   observeRecall(s, { target: 'a' })
   for (const step of [1, 1, 2]) {
-    observeInvocation(s, { modelStep: step, promptTokens: 1234 }, true, false)
+    observeInvocation(s, { modelStep: step, promptTokens: 1234 }, true)
     s.modelStep = step
     assert.equal(bank(s).archiveMisses, 1)
     s = JSON.parse(JSON.stringify(s))
   }
-  observeInvocation(s, {}, true, false)
-  assert.equal(bank(s).archiveMisses, 0.9)
+  observeInvocation(s, {}, true)
+  assert.equal(bank(s).archiveMisses, 1)
+  assert.equal(bank(s).intervalSteps, 1)
 })
 
-test('paused turns still collect telemetry without training latest quiet-turn decay', () => {
+test('paused turns still collect telemetry and preserve the latest archive brake', () => {
   for (const paused of ['frozen', 'disabled']) {
     const s = { preset: 'latest', calls: 1, [paused]: true }
     observeRecall(s, { target: 'old' })
-    observeInvocation(s, { modelStep: 1, promptTokens: 100 }, true, false)
+    observeInvocation(s, { modelStep: 1, promptTokens: 100 }, true)
     assert.equal(bank(s).prevLatest, 100)
     s[paused] = false
-    observeInvocation(s, {}, true, false)
+    observeInvocation(s, {}, true)
     assert.equal(bank(s).archiveMisses, 1)
   }
 })
@@ -223,9 +225,9 @@ test('targeted readers accept quoted programs and read pipelines, excluding mixe
 
 test('clean targets are protected through 12,000 bytes strictly below 65 percent', () => {
   const details = { pureRead: true, exitCode: 0, tokens: 3000, savedTokens: 2700, bodyTokens: 190 }
-  const low = { promptTokens: 292499 }
+  const low = { latestModel: 'gemini-4-neon', promptTokens: 292499 }
   assert.equal(worthOffloading(low, details), false)
-  assert.equal(worthOffloading({ promptTokens: 292500 }, details), true)
+  assert.equal(worthOffloading({ ...low, promptTokens: 292500 }, details), true)
   for (const override of [{ tokens: 3001 }, { pureRead: false }, { exitCode: 1 }, { exitCode: undefined }]) {
     assert.equal(worthOffloading(low, { ...details, ...override }), true)
   }
@@ -259,7 +261,7 @@ test('provider prefixes, model families, specific cards and price overrides reta
     ['gemini-4-neon-xhigh', [10, 1, 40]], ['gemini-pro-orchestrator-neon-preview', [10, 1, 40]],
     ['gemini-helium-high', [10, 1, 60]], ['gpt-6.1-preview', [10, 1, 60]],
     ['deepseek-v4.1-pro-test', [0.66, 0.022, 1.98]], ['deepseek-v4-flash-preview', [0.15, 0.003, 0.6]],
-    ['GLM-5.3-flash', [10, 1, 40]], ['unknown', [10, 1, 50]]
+    ['GLM-5.3-flash', [10, 1, 40]], ['unknown', [1, 0.05, 5]]
   ]) assert.deepEqual(resolvePriceRates(name), expected, name)
   const host = { input: 3, cacheRead: 1, output: 9 }
   assert.deepEqual(resolvePriceRates('gemini-helium', undefined, host), [3, 1, 9])
@@ -268,9 +270,10 @@ test('provider prefixes, model families, specific cards and price overrides reta
 
 test('paper-v1 matches both frozen v0.2.3 cost equations across prices and decision boundaries', () => {
   const paper = 'paper-v1'
-  assert.equal(economics({ preset: paper, promptTokens: 200000 }).thresholdTokens, 1806)
+  const latestModel = 'claude-test'
+  assert.equal(economics({ latestModel, preset: paper, promptTokens: 200000 }).thresholdTokens, 1806)
   for (const preset of ['latest', 'experimental']) {
-    assert.equal(economics({ preset, promptTokens: 200000 }).thresholdTokens, 1856)
+    assert.equal(economics({ latestModel, preset, promptTokens: 200000 }).thresholdTokens, 1856)
   }
   // Independent reference using the constants from v0.2.3, including the
   // fixed 1K estimated slice and the capped, measured reload.
@@ -295,9 +298,9 @@ test('paper-v1 matches both frozen v0.2.3 cost equations across prices and decis
   }
   // At 200K the old measured cost admits a 1,220-token saving,
   // while carrying the recalled slice would reject it.
-  assert.equal(worthOffloading({ preset: paper, promptTokens: 200000 },
+  assert.equal(worthOffloading({ latestModel, preset: paper, promptTokens: 200000 },
     { tokens: 1900, savedTokens: 1220, bodyTokens: 500 }), true)
-  assert.equal(worthOffloading({ preset: 'experimental', promptTokens: 200000 },
+  assert.equal(worthOffloading({ latestModel, preset: 'experimental', promptTokens: 200000 },
     { tokens: 1900, savedTokens: 1220, bodyTokens: 500 }), false)
 })
 

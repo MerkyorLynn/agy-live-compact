@@ -4,7 +4,7 @@
 unset AGY_LIVE_COMPACT_HOOK_NONCE AGY_LIVE_COMPACT_PIPE_NONCE
 if [ "$#" = 1 ] && [ "$1" = ./src/hook-cli.js ] && [ -n "$BASH_VERSION" ]; then
   root=${PLUGIN_DATA:-"$HOME/.gemini/antigravity/plugin_data/agy-live-compact"}
-  for lane in "$root"/.hook-v4-*; do
+  for lane in "$root"/.hook-v5-*; do
     [ -d "$lane" ] && [ -O "$lane" ] && [ ! -L "$lane" ] || continue
     [ -p "$lane/in" ] && [ -p "$lane/out" ] || continue
     pid=${lane##*-}
@@ -16,7 +16,7 @@ if [ "$#" = 1 ] && [ "$1" = ./src/hook-cli.js ] && [ -n "$BASH_VERSION" ]; then
     for key in AGY_LIVE_COMPACT_CEILING AGY_CLI_AUTO_COMPACT_OVERRIDE \
         AGY_LIVE_COMPACT_MIN_TOKENS AGY_LIVE_COMPACT_WARN_TOKENS \
         AGY_LIVE_COMPACT_USER_BADGE AGY_LIVE_COMPACT_PRESET PENRO_PRESET \
-        AGY_LIVE_COMPACT_SKIP_COMMANDS; do
+        AGY_LIVE_COMPACT_BILLING_MODE AGY_LIVE_COMPACT_SKIP_COMMANDS; do
       value=null
       if [ "${!key+x}" = x ]; then
         case "${!key}" in *[[:cntrl:]]*|*'"'*|*'\'*) break 2 ;; esac

@@ -2,9 +2,11 @@
 const fs = require('node:fs')
 const { dirname, join } = require('node:path')
 const { isUtf8 } = require('node:buffer')
-const { snapshot, digest } = require('./storage')
+const { snapshot, update, digest } = require('./storage')
 const { archive, makeTarget, RECORD } = require('./shadow')
-const { mayOffload, tokens } = require('./penro-policy')
+const { mayOffload, completeToolBilling, tokens } = require('./penro-policy')
+const { modelIdentity, modelProvider, conflictingProviders } = require('./penro-rates')
+const { billingMetadata } = require('./telemetry')
 const { preview } = require('./shell-runner')
 
 const own = name => typeof name === 'string' && /(?:^|[./:_-])live[_-]compact(?:[./:_-]|$)/i.test(name)
@@ -125,6 +127,11 @@ function completed(input, identity, { file, stat }) {
   } finally { fs.closeSync(fd) }
 }
 
+function toolRouteKey({ toolCall, stepIdx }) {
+  if (toolCall.id != null) return digest(JSON.stringify([toolCall.name, toolCall.id]))
+  if (Number.isSafeInteger(stepIdx)) return digest(JSON.stringify([toolCall.name, null, stepIdx]))
+}
+
 function offloadExternal(root, id, input, env = process.env) {
   try {
     const identity = {}
@@ -133,10 +140,31 @@ function offloadExternal(root, id, input, env = process.env) {
     // that case, but still check session policy before reading the transcript.
     const source = transcript(input)
     if (!source) return {}
-    const s = snapshot(root, id)
+    let s = snapshot(root, id)
     if (s.disabled || s.frozen) return {}
     const text = completed(input, identity, source)
     if (!text || !text.isWellFormed() || text.includes('\0') || Buffer.byteLength(text) > RECORD) return {}
+    // Both the prefilter and the locked archive check need the same card.
+    // A late completion must not restore an older model or hook environment.
+    const billing = billingMetadata(input)
+    const prefix = modelProvider(input.modelName) ?? modelProvider(input.model)
+    if (prefix || Object.keys(billing).length) {
+      const key = toolRouteKey(input)
+      s = update(root, id, state => {
+        const call = state.toolRouteCalls?.findLast(call => call.key === key)
+        const active = modelIdentity(state.latestModel)
+        const models = [modelIdentity(input.modelName), modelIdentity(input.model)]
+        // Echoing the selected namespace supplies no new route evidence.
+        // A completion can still introduce a prefix or an explicit card.
+        if (prefix && prefix !== modelProvider(state.latestModel)) billing.provider ??= prefix
+        if (!Object.keys(billing).length || state.disabled || state.frozen || state.modelStep > input.stepIdx ||
+            !call || !state.toolRouteBase ||
+            (active && models.some(model => model && model !== active)) ||
+            conflictingProviders(state.hostExplicitProvider ?? call.selected ?? call.billing?.provider,
+              billing.provider)) return state
+        return completeToolBilling(state, call, billing)
+      })
+    }
     // The request policy applies only to this result, including the locked recheck.
     if (!s.latestModel || s.latestModel === 'unknown') s.latestModel = input.modelName
     if (!mayOffload(s, { tokens: tokens(text) }, env)) return {}
@@ -149,4 +177,4 @@ function offloadExternal(root, id, input, env = process.env) {
   return {}
 }
 
-module.exports = { offloadExternal, external }
+module.exports = { offloadExternal, external, toolRouteKey }

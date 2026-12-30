@@ -5,10 +5,10 @@ const { join } = require('node:path')
 const { digest, dataRoot, update, editSession, SKIP_SAVE: COLD, recordRead, reserveNonce,
   snapshot, hookSnapshot, session, active, save, logError } = require('./storage')
 const { consume, cleanup } = require('./receipts')
-const { telemetry } = require('./telemetry')
-const { economics, policyEnv, observeHostModel, observeInvocation } = require('./penro-policy')
+const { billingMetadata } = require('./telemetry')
+const { economics, policyEnv, observeHostModel, observeBilling, scanTranscript, observeInvocation } = require('./penro-policy')
 const { isDirectRead, fileTargets } = require('./penro-read-targets')
-const { offloadExternal } = require('./external-mcp')
+const { external, offloadExternal, toolRouteKey } = require('./external-mcp')
 const { commandPlan, wrap } = require('./shell-runner')
 
 function inject(text, markdown) {
@@ -73,23 +73,14 @@ function advance(s, input, env, delivery) {
   const count = s.archivedOutputs - (s.turnBaseline || 0)
   s.hookPolicy = policyEnv(env)
   s.calls++
-  observeHostModel(s, input.modelName)
-  const sample = telemetry(input.transcriptPath, s.latestModel, s.modelStep, s)
-  const advanced = sample.lastCheckpointStep > s.lastCheckpointStep
-  if (!advanced) delete sample.lastCheckpointStep
-  if (sample.modelStep <= s.modelStep) {
-    sample.latestModel = s.latestModel
-    delete sample.modelStep
-    delete sample.promptTokens
-    delete sample.cacheReadTokens
-    delete sample.cacheHitRate
-  }
-  observeInvocation(s, sample, first, advanced, env)
-  const { preCheckpointPromptTokens, preCheckpointModel, maxPromptTokensObserved, usageModel, tailStart, ...current } = sample
-  Object.assign(s, current)
+  const billing = billingMetadata(input)
+  const sample = scanTranscript(s, input.transcriptPath)
+  const remaining = observeHostModel(s, input.modelName, billing, sample)
+  observeInvocation(s, remaining, first, billing)
   if (first) s.turnBaseline = s.archivedOutputs
-  if (advanced) {
-    s.compactions++
+  delete s.pendingRecovery
+  if (s.lastCheckpointStep > s.lastCheckpointNotifiedStep) {
+    s.lastCheckpointNotifiedStep = s.lastCheckpointStep
     delete s.warnedAt
     delete s.pendingDelivery
     delete s.retryNotice
@@ -150,19 +141,32 @@ function handle(root, input, env = process.env, delivery) {
   switch (input.hookEventName) {
     case 'SessionStart':
       update(root, id, s => {
-        observeHostModel(s, input.modelName)
+        const billing = billingMetadata(input)
+        observeHostModel(s, input.modelName, { ...billing, transcriptPath: input.transcriptPath })
+        observeBilling(s, billing)
       }, env)
       activate()
       break
     case 'PreToolUse': {
       // MCP read/find feedback belongs to the server after a nonempty
       // result. A hook can't distinguish a match from an empty page.
-      if (input.error || input.isError || input.toolCall?.isError || (name !== 'run_command' && !isDirectRead(name))) return {}
+      if (input.error || input.isError || input.toolCall?.isError) return {}
+      if (name !== 'run_command' && !isDirectRead(name)) {
+        if (external(input.toolCall)) {
+          // A completion may be the first event carrying the new model's card.
+          const billing = billingMetadata(input)
+          const key = toolRouteKey(input)
+          if (key || input.modelName || Object.keys(billing).length) {
+            hookSnapshot(root, id, env, input.modelName, billing, key, input.transcriptPath)
+          }
+        }
+        return {}
+      }
       if (retry) {
         const s = snapshot(root, id)
         return s.disabled || s.frozen ? {} : wrap(input, root, env)
       }
-      const s = hookSnapshot(root, id, env)
+      const s = hookSnapshot(root, id, env, input.modelName, billingMetadata(input), undefined, input.transcriptPath)
       if (s.disabled) return {}
       if (name !== 'run_command') {
         beginReads(root, id, input)

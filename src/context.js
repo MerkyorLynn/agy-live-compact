@@ -16,9 +16,10 @@ function positive(n, fallback, min = 1) {
 
 function stats(root, id) {
   const s = id ? load(root, id) : {}
-  const { hookPolicy, hookModelName, previousHookModelName, transcriptOffset, transcriptModelStep, modelSwitchStep,
+  const { hookPolicy, hookModelName, hostExplicitProvider, previousHookModelName,
+    transcriptOffset, transcriptModelStep, modelSwitchStep, explicitModelSwitchStep, windowSwitchStep, lastUsageTagged,
     lastInvocationNonce, invocationNonces, pendingDelivery, retryNotice, presetSource, anchors, recent, recentReads,
-    fileReads, pendingReads, readBatch, pendingOffloads,
+    fileReads, pendingReads, readBatch, pendingOffloads, toolRouteCalls, toolRouteBase, mcpCallSeq, billingSeq,
     estimators, turnBaseline, ...counters } = s
   return { ...counters, ...economics(s), conversationId: id ?? null }
 }

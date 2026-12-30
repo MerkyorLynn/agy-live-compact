@@ -1,5 +1,5 @@
 'use strict'
-// Adapted from Penro Loop v1.2.0 by Xiangjin Xie (Apache-2.0). See NOTICE.
+// Adapted from Penro Loop by Xiangjin Xie (Apache-2.0). See NOTICE.
 const DEFAULT_ACTIVE_WORK_HYSTERESIS = 2
 function resolvePreset(value, env = process.env) {
   if (value === undefined) value = env.AGY_LIVE_COMPACT_PRESET || env.PENRO_PRESET || 'latest'
@@ -71,6 +71,7 @@ class SessionEstimators {
   tau = POLICY_PRIORS.INIT_REUSE_TAU;
   baseTau = POLICY_PRIORS.INIT_REUSE_TAU;
   deltas = [...POLICY_PRIORS.INIT_STEP_DELTAS];
+  deltaSteps = this.deltas.map(() => -1); // Priors precede every transcript step.
   offloadAlpha = POLICY_PRIORS.INIT_OFFLOAD_ALPHA;
   offloadBeta = POLICY_PRIORS.INIT_OFFLOAD_BETA;
   ewmaCompactOut = POLICY_PRIORS.INIT_COMPACT_OUT;
@@ -84,7 +85,6 @@ class SessionEstimators {
   paper;
   experimental;
   missedThisTurn = false;
-  evaluatedThisTurn = false;
   mixedRatio = POLICY_PRIORS.INIT_FOLD_RATIO;
   carrySteps = 10;
   intervalSteps = 0;
@@ -149,20 +149,14 @@ class SessionEstimators {
   }
 
   onUserTurn() {
-    // Close the previous turn before clearing its observations. Empty turns
-    // and repeated samples are not evidence that the archive was sufficient.
-    const quiet = !this.missedThisTurn && this.evaluatedThisTurn;
+    // Penro Loop v1.2.1 keeps the archive-miss brake cumulative in latest.
     if (this.experimental) {
       if (!this.missedThisTurn)
         this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
       this.decayFeedback();
-    } else if (!this.paper && quiet && this.archiveMisses > 0) {
-      this.archiveMisses *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
-      this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
     }
     this.stageCalls = 0;
     this.missedThisTurn = false;
-    this.evaluatedThisTurn = false;
   }
 
   decayFeedback() {
@@ -171,8 +165,7 @@ class SessionEstimators {
     this.doneCompactions *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
   }
 
-  observeStep(latestTokens, readHardCap, active = true) {
-    this.evaluatedThisTurn ||= active;
+  observeStep(latestTokens, readHardCap, step = -1) {
     this.intervalSteps++;
     this.stageCalls += 1;
     if (this.prevLatest !== undefined) {
@@ -180,7 +173,11 @@ class SessionEstimators {
       if (delta > 0) {
         // Winsorize single-step outlier at readHardCap
         this.deltas.push(Math.min(readHardCap, delta));
-        if (this.deltas.length > POLICY_PRIORS.DELTA_WINDOW_LEN) this.deltas.shift();
+        this.deltaSteps.push(step);
+        if (this.deltas.length > POLICY_PRIORS.DELTA_WINDOW_LEN) {
+          this.deltas.shift();
+          this.deltaSteps.shift();
+        }
       }
     }
     this.prevLatest = latestTokens;
@@ -232,12 +229,17 @@ class SessionEstimators {
     else this.offloadBeta += 1;
   }
 
-  /** Updates compaction output & ratios; ignores pure-delete (summaryTokens=0) so ratios never collapse to 0. */
-  observeCompaction(obs) {
+  // Snapshot replay rebuilds interval timing without discounting feedback twice.
+  endCompactionInterval() {
     if (this.experimental && this.intervalSteps > 0) {
       this.carrySteps = 0.7 * this.carrySteps + 0.3 * Math.min(128, this.intervalSteps);
       this.intervalSteps = 0;
     }
+  }
+
+  /** Updates compaction output & ratios; ignores pure-delete (summaryTokens=0) so ratios never collapse to 0. */
+  observeCompaction(obs) {
+    this.endCompactionInterval();
     if (
       (obs.removedTokens !== 0 || obs.summaryTokens !== 0) &&
       (obs.pool === 'done' || (obs.kind === 'append' && !obs.pool))

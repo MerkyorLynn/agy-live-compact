@@ -322,6 +322,7 @@ test('diagnostic-heavy previews must save at least 250 tokens', { skip: win }, t
 
 test('small outputs survive high context pressure unchanged', { skip: win }, t => {
   const f = fixture(t)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '450K'
   append(f.input, model(1))
   f.hook('PreInvocation', { invocationNum: 0 })
   const body = 'z'.repeat(4800)
@@ -363,6 +364,7 @@ test('failed readers and mixed commands keep normal offload rules and exit statu
 
 test('shell inbound pressure preempts the price threshold only at the physical boundary', { skip: win }, t => {
   const f = fixture(t)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '450K'
   const data = 'entry\n'.repeat(1333) + 'xx'
   fs.writeFileSync(join(f.input.cwd, 'text'), data)
   const step = (n, prompt) => {
@@ -448,12 +450,19 @@ test('delayed retained and archived commands cannot roll back newer hook setting
 
 test('shell re-evaluates context pressure at completion when the prompt grew after wrapping', { skip: win }, t => {
   const f = fixture(t)
-  fs.writeFileSync(join(f.input.cwd, 'text'), 'x'.repeat(8000))
-  append(f.input, model(1, 435999, 0))
+  f.env.AGY_LIVE_COMPACT_CEILING = '500K'
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '200K'
+  const body = 'x'.repeat(6000)
+  fs.writeFileSync(join(f.input.cwd, 'text'), body)
+  append(f.input, model(1, 186499, 0))
   f.hook('PreInvocation', { invocationNum: 0 })
-  const toolCall = tool('cat text')
+  assert.equal(f.state().ceiling, 200000)
+  assert.equal(f.state().checkpointWarnTokens, 188000)
+  assert.ok(f.state().thresholdTokens > 1500)
+  assert.equal(execute(f, 'cat text').stdout, body)
+  const toolCall = tool('cat text', 'crossing')
   const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
-  append(f.input, model(2, 436000, 0))
+  append(f.input, model(2, 186500, 0))
   f.hook('PreInvocation', { invocationNum: 1 })
   const result = run('/bin/sh', ['-c', wrapped], { env: f.env })
   assert.match(result.stdout, /\[shadow:ingress:/)
@@ -625,3 +634,27 @@ test('an infinite background writer is cut off at the byte bound even with a lon
     assert.equal(bytes, 256 * 1024)
     assert.ok(performance.now() - start < 1500)
   })
+
+test('the wrapped billing mode governs both shell cost checks across a different runner environment', { skip: win }, t => {
+  const f = fixture(t)
+  const body = 'x'.repeat(7520)
+  fs.writeFileSync(join(f.input.cwd, 'text'), body)
+  append(f.input, model(1, 200000, 0))
+  f.hook('PreInvocation', { invocationNum: 0 })
+  const invoke = (caller, runner) => {
+    f.env.AGY_LIVE_COMPACT_BILLING_MODE = caller
+    const toolCall = tool('cat text; true', caller)
+    const wrapped = f.hook('PreToolUse', { toolCall }).overwrite.CommandLine
+    assert.equal(f.state().hookPolicy.AGY_LIVE_COMPACT_BILLING_MODE, caller)
+    const result = run('/bin/sh', ['-c', wrapped], { env: { ...f.env, AGY_LIVE_COMPACT_BILLING_MODE: runner } })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  assert.equal(invoke('metered', 'local'), body)
+  assert.equal(f.state().billingRegime, 'known_cloud')
+  assert.ok(f.state().thresholdTokens > body.length / 4)
+  assert.match(invoke('flat', 'metered'), /shadow:ingress:/)
+  assert.ok(f.state().thresholdTokens < body.length / 4)
+  assert.equal(f.state().billingRegime, 'flat')
+  assert.equal(f.state().archivedOutputs, 1)
+})

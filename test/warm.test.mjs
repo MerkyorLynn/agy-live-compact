@@ -34,7 +34,7 @@ test('an abandoned warm reply expires and a late done cannot release the next ow
     const f = fixture(t)
     const close = openLane(f.root)
     t.after(close)
-    const lane = join(f.root, '.hook-v4-' + process.pid)
+    const lane = join(f.root, '.hook-v5-' + process.pid)
     const lock = join(lane, 'busy')
     const input = join(lane, 'in')
     const launcher = join(process.cwd(), 'bin/run-node.sh')
@@ -88,7 +88,7 @@ test('private warm launch, concurrent writers, multiline and long fallback, EOF 
     t.after(() => { if (server.exitCode === null) server.kill() })
     server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
     await once(server.stdout, 'data')
-    const dir = join(f.root, '.hook-v4-' + server.pid)
+    const dir = join(f.root, '.hook-v5-' + server.pid)
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
     for (const key of ['in', 'out']) {
       const stat = fs.statSync(join(dir, key))
@@ -156,12 +156,12 @@ test('same-ceiling FIFO uses caller minimum, warning, badge, preset and unset fi
     const common = { ...f.env, AGY_CLI_AUTO_COMPACT_OVERRIDE: '258K' }
     const worker = { ...common, AGY_LIVE_COMPACT_MIN_TOKENS: '9000', AGY_LIVE_COMPACT_WARN_TOKENS: '190000',
       AGY_LIVE_COMPACT_USER_BADGE: '0', AGY_LIVE_COMPACT_PRESET: 'experimental',
-      PENRO_PRESET: 'paper-v1', AGY_LIVE_COMPACT_SKIP_COMMANDS: 'mycli' }
+      PENRO_PRESET: 'paper-v1', AGY_LIVE_COMPACT_BILLING_MODE: 'local', AGY_LIVE_COMPACT_SKIP_COMMANDS: 'mycli' }
     const server = spawn(node, ['src/mcp-server.js', '--data-dir', f.root], { env: worker })
     t.after(() => { if (server.exitCode === null) server.kill() })
     server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
     await once(server.stdout, 'data')
-    const lock = join(f.root, '.hook-v4-' + server.pid, 'busy')
+    const lock = join(f.root, '.hook-v5-' + server.pid, 'busy')
     async function warm(input, extra = {}, cwd = f.base) {
       const until = Date.now() + 3000
       while (fs.existsSync(lock) && Date.now() < until) await delay(10)
@@ -174,7 +174,7 @@ test('same-ceiling FIFO uses caller minimum, warning, badge, preset and unset fi
     for (const [vars, preset, min, warn, message] of [
       [{}, 'latest', 0, 246000, 'archived'],
       [{ AGY_LIVE_COMPACT_MIN_TOKENS: '7000', AGY_LIVE_COMPACT_WARN_TOKENS: '210000',
-        AGY_LIVE_COMPACT_USER_BADGE: '1', PENRO_PRESET: 'paper-v1' }, 'paper-v1', 7000, 210000, 'live_compact_notice'],
+        AGY_LIVE_COMPACT_USER_BADGE: '1', AGY_LIVE_COMPACT_BILLING_MODE: 'flat', PENRO_PRESET: 'paper-v1' }, 'paper-v1', 7000, 210000, 'live_compact_notice'],
       [{ AGY_LIVE_COMPACT_MIN_TOKENS: '6000', AGY_LIVE_COMPACT_USER_BADGE: '0',
         AGY_LIVE_COMPACT_PRESET: 'experimental', PENRO_PRESET: 'paper-v1' }, 'experimental', 6000, 246000, null],
       [{ AGY_LIVE_COMPACT_MIN_TOKENS: '', AGY_LIVE_COMPACT_PRESET: 'latest' }, 'latest', 0, 246000, 'archived']
@@ -187,10 +187,11 @@ test('same-ceiling FIFO uses caller minimum, warning, badge, preset and unset fi
       if (message) assert.match(JSON.stringify(output), new RegExp(message))
       else assert.deepEqual(output, {})
       const state = f.state(), baseline = load(f.root, 'cold')
-      for (const key of ['hookPolicy', 'preset', 'thresholdTokens', 'ceiling', 'checkpointWarnTokens']) {
+      for (const key of ['hookPolicy', 'preset', 'thresholdTokens', 'ceiling', 'checkpointWarnTokens', 'billingRegime', 'priceRates']) {
         assert.deepEqual(state[key], baseline[key], key)
       }
       assert.equal(state.preset, preset)
+      assert.equal(state.billingRegime, vars.AGY_LIVE_COMPACT_BILLING_MODE ?? 'known_cloud')
       assert.equal(state.ceiling, 258000)
       assert.equal(state.checkpointWarnTokens, warn)
       assert.equal(state.hookPolicy.AGY_LIVE_COMPACT_MIN_TOKENS, vars.AGY_LIVE_COMPACT_MIN_TOKENS ?? null)
@@ -219,6 +220,7 @@ const invoke = { hookEventName: 'PreInvocation', invocationNum: 0 }
 
 function noticeFixture(t, kind) {
   const f = fixture(t)
+  f.env.AGY_CLI_AUTO_COMPACT_OVERRIDE = '450K'
   append(f.input, kind === 'empty' ? model(1, 5000, 0) : model(1))
   if (kind === 'recovery') {
     context(f.root, f.input.conversationId, { action: 'checkpoint', summary: 'original anchor' })
@@ -254,7 +256,7 @@ async function waitForRelease(lock) {
 test('ordinary invocations, tool hooks and Stop use only the warm lane', darwin, async t => {
   const f = noticeFixture(t, 'empty')
   t.after(openLane(f.root))
-  const lock = join(f.root, '.hook-v4-' + process.pid, 'busy')
+  const lock = join(f.root, '.hook-v5-' + process.pid, 'busy')
   const toolCall = tool('echo warm')
   async function warm(input) {
     // No CLI in this directory. Any cold fallback fails the test.
@@ -294,7 +296,7 @@ for (const kind of ['warning', 'recovery']) {
 // The complete frame reaches the FIFO even though the caller misses it.
 async function throughLane(t, f, pause) {
   t.after(openLane(f.root))
-  const lock = join(f.root, '.hook-v4-' + process.pid, 'busy')
+  const lock = join(f.root, '.hook-v5-' + process.pid, 'busy')
   const probe = join(f.base, 'probe.cjs')
   const log = join(f.base, 'cold.jsonl')
   fs.writeFileSync(probe, `
@@ -733,7 +735,7 @@ for (const bytes of [cap, cap - 15]) {
       const before = fs.readFileSync(f.file)
       const saved = fs.readFileSync(archive)
       t.after(openLane(f.root))
-      const lane = join(f.root, '.hook-v4-' + process.pid)
+      const lane = join(f.root, '.hook-v5-' + process.pid)
       const lock = join(lane, 'busy')
       const fd = fs.openSync(join(lane, 'out'), fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)
       try {

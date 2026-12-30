@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0] - 2026-12-29
+
+- Full Penro Loop v1.2.1 alignment. `latest` and `vnext` retain the cumulative archive-miss brake. Only `experimental` decays misses by 0.9.
+- Fix the warn-early/offload-late inversion. One self-calibrating ceiling now governs warnings, headroom and L1 offload pressure. The host limit caps the plugin setting. Model families, window tags and fresh usage guide cold starts.
+- Add the `gpt-6.3-astra` card, correct the generic `gpt-` cache-read ratio to 10% and use 5% for unlisted cloud models. Derive a positive cache rate for partially priced cards.
+- Add `AGY_LIVE_COMPACT_BILLING_MODE` (`auto`, `metered`, `local`, `flat`) and display the resolved regime in stats and the dashboard. Local and flat plans retain tail-only offloading without cloud pricing cliffs.
+- Forward billing mode through warm hooks and wrapped commands. Verify unmodified v0.2.5 bundles during upgrades.
+
 ## [0.2.5] - 2026-12-29
 
 - Keep original JSON and NDJSON tokens in shell and external MCP previews. Leave failed, cancelled or mismatched MCP results inline.

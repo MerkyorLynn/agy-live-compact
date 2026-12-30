@@ -90,7 +90,8 @@ function renderPolicy(s) {
     s.frozen ? 'Archiving and warnings paused' :
     !current ? 'Waiting for post-checkpoint usage' :
     'Checkpoint warning at ' + number(s.checkpointWarnTokens) + ' tokens')
-  put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens')
+  const billing = s.billingRegime?.replaceAll('_', ' ')
+  put('threshold', 'Penro · ' + number(s.thresholdTokens) + ' tokens' + (billing ? ' · ' + billing : ''))
 }
 
 async function configure(settings) {

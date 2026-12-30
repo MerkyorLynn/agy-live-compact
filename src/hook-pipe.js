@@ -13,7 +13,7 @@ const fields = [...POLICY_KEYS, 'AGY_LIVE_COMPACT_SKIP_COMMANDS']
 
 function openLane(root) {
   if (process.platform === 'win32' || !fs.existsSync('/usr/bin/mkfifo')) return () => {}
-  const lane = join(root, '.hook-v4-' + process.pid)
+  const lane = join(root, '.hook-v5-' + process.pid)
   const req = join(lane, 'in'), res = join(lane, 'out')
   const lock = join(lane, 'busy')
   let input, owner, lease, created = false

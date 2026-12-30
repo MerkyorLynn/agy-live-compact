@@ -1,7 +1,8 @@
-agy-live-compact 0.2.5
+agy-live-compact 0.3.0
 Copyright (c) 2026 MerkyorLynn. Original integration under MIT.
 
 Includes adaptations of Penro Loop v1.2.0 by Xiangjin Xie (向近)
+with v1.2.1 estimator and pricing alignment.
 https://github.com/muzhi-xie/penro-loop
 Penro Loop: The Endless Ascent Inside a Finite Context Window, arXiv:2612.27532.
 Apache License, Version 2.0 (LICENSE-PENRO). Adapted the estimator bank, price cards,

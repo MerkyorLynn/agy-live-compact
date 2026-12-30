@@ -7,7 +7,7 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.2.5 · Node.js 22+
+and the global view. [中文](README.md) · v0.3.0 · Node.js 22+
 
 ## Native 1M Benchmark · v0.2.2 · 306/306 paired turns completed
 
@@ -55,7 +55,15 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 con
 
 </details>
 
-## v0.2.5
+## v0.3.0
+
+Warnings and L1 offloading now share one ceiling. With a 500K plugin setting
+and a 200K host limit, a 12K braking margin puts both thresholds at 188K.
+Offloading counts the incoming result, so it can act before the next model step.
+Penro Loop v1.2.1 keeps archive misses cumulative in `latest`. The dashboard
+shows the billing regime selected by `AGY_LIVE_COMPACT_BILLING_MODE`.
+
+### Command output and recovery
 
 JSON and NDJSON previews preserve the original numbers, escapes and duplicate keys.
 Search lists each match on a line. Click a result to open its exact column, or use
@@ -70,7 +78,7 @@ Once streaming starts, the command keeps its live output without an archive card
 `AGY_LIVE_COMPACT_CLOSE_GRACE_MS` controls the post-exit wait (750 ms by default,
 up to 3,000 ms), with a 256 KiB limit per pipe.
 
-## Install v0.2.5
+## Install v0.3.0
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -141,7 +149,7 @@ Historical recall boosts the horizon once per turn and quiet turns ease it back.
 | --- | --- | --- | --- |
 | Read & search tracking | Grammar-aware shell & file read operands (Windows drive/UNC + POSIX escapes), skipping failed calls and non-read commands | Frozen paper estimator | Same as `latest` |
 | Broad `find` searches | Default 20 matches + `narrowingHint` | Default 20 matches | Same as `latest` |
-| Archive feedback | After an evaluated turn with no archive misses, multiply stale misses and the excess over baseline `τ` by 0.9 | Cumulative, no quiet-turn decay | Decays over time (once per turn) + quiet-turn `τ` recovery |
+| Archive feedback | Cumulative archive-miss brake across turns | Cumulative | Misses decay by 0.9 per turn and completed-work compaction. Quiet turns ease `τ` toward baseline |
 | Output expiry & carry | Mainline reuse horizon (`τ`) and turn expiry | Mainline reuse horizon (`τ`) and turn expiry | Compaction-interval carry + 256-entry live sliding window |
 | Host boundary (Tier 3) | Antigravity hooks are append-only (prior `messages[]` stay untouched); adaptive ingress offloading, external MCP offloading, dynamic `p90` braking warnings, and `<penro_directory>` post-compaction recovery are active | Same | Same |
 
@@ -178,7 +186,9 @@ code units. Find uses literal text or slash-delimited patterns with a 250 ms reg
 deadline, scans up to 64 MiB and defaults to the selected session. Checkpoints
 keep the latest 20 anchors of up to 12,000 bytes each. A new native CHECKPOINT
 triggers a one-time directory of the latest anchor and up to 12 archive pointers.
-Usage and checkpoint sampling sees only the last 256 KiB of the transcript.
+Each scan reads the last 256 KiB of the transcript once, including after a file
+replacement. If the model row before a checkpoint falls outside that window,
+the plugin discards that calibration and uses the configured limit or model estimate.
 Reads return the original text by default. In readable mode, `@@json-layout`
 records whitespace and `@@continued` splits long lines. Page by view line
 number and use `recoverBody` on the complete view to reconstruct the original.
@@ -194,9 +204,10 @@ empty searches add no feedback.
 
 ## Economics and limits
 
-The plugin uses the first valid ceiling from `AGY_LIVE_COMPACT_CEILING`,
-`AGY_CLI_AUTO_COMPACT_OVERRIDE`, or the last model sample before the newest
-native checkpoint. The fallback is 450,000 tokens. Explicit limits start at 32,000
+The host limit comes from `AGY_CLI_AUTO_COMPACT_OVERRIDE` or, when unset or invalid,
+the last model sample before the newest native checkpoint.
+`AGY_LIVE_COMPACT_CEILING` can lower that limit. Without a verified host limit,
+the plugin uses the configured ceiling or a model estimate. Explicit limits start at 32,000
 tokens and accept decimal shorthand such as `258K` (258,000) or `1M` (1,000,000).
 Calibration requires a model ID and valid usage of at least 100,000 tokens on
 the final model row before the checkpoint. A model change or a larger prompt
@@ -204,12 +215,27 @@ invalidates it. After a checkpoint or a gap in the 256 KiB transcript scan,
 pressure decisions wait for fresh model usage.
 The dashboard displays the policy recorded by the hook.
 
+A model suffix such as `[1m]` or `[200k]` sets the initial estimate to 80% of the
+tagged window, with a 32K minimum. Otherwise the following estimates apply.
+
+| Model family | Initial ceiling |
+| --- | ---: |
+| DeepSeek, GPT-4o | 108K |
+| Claude, unknown, empty or `auto` | 170K |
+| GPT-5, GPT-6, GPT-4.1, o3, o4 | 240K |
+| Gemini (all variants) | 450K |
+
+Above 90% of the initial estimate, the plugin raises it to target 75% utilization.
+This adjustment stops at 450K, or 800K for the 1M tier. It applies only to
+model estimates. The highest estimate holds until a model switch or native checkpoint.
+An explicit `[1m]` tag starts at 800K, including on `auto[1m]`.
+
 Below 65% of the effective ceiling, successful targeted reads with
 `cat`, `sed`, `nl`, `head`, `tail`, `jq`, `awk`, `grep` or `rg` keep up to
 12,000 bytes inline. Mixed commands and failed reads follow the regular policy.
 
 KV hit rate divides cache reads by the latest input plus cache reads.
-Penro Loop v1.2.0 uses model rates, prompt length, the reuse horizon τ and recall
+Penro Loop v1.2.1 uses model rates, prompt length, the reuse horizon τ and recall
 probability offload_q to set the threshold. Normally a card must pass the measured
 preview cost test. In `latest` and `experimental` both cost checks include the cached
 cost of carrying a recalled slice alongside the card. `paper-v1` keeps its original equations.
@@ -219,12 +245,21 @@ size (`offload_q × 1,000`, rounded). If the prompt plus incoming shell or exter
 output in `latest` reaches the ceiling minus the braking margin, large results can be archived
 before host compaction even when the cost test would keep them inline.
 The size floor and minimum saving of 250 estimated tokens still apply.
-When exact rates are unavailable the policy uses relative estimates.
-Pricing cliffs at 200K and 272K are independent of the physical warning.
+Rates are ordered as input, cache read and output. `gpt-6.3-astra` uses
+`[8, 0.4, 40]`. The generic `gpt-` fallback uses `[10, 1, 50]` (10% cache read).
+Cloud models without a card or family match use `[1, 0.05, 5]` (5%).
+For paid input with a zero cache rate, the policy estimates cache reads from
+the model ratio or 5% if unknown.
 
-Warnings use the smaller of the effective ceiling and any valid native
-`AGY_CLI_AUTO_COMPACT_OVERRIDE`. The default warning fires at that limit
-minus the braking margin. It can appear
+In `auto`, a local provider or endpoint selects `local` and an all-zero card
+selects `flat`. Use `metered` for a paid service behind a local proxy. Set
+`local` or `flat` explicitly when the host supplies only a model name.
+Both use relative compute weights `[10, 1, 25]` and omit the 200K and 272K
+cloud pricing cliffs. L1 can still shorten incoming outputs to reduce KV memory
+use and time to first token. Stats report `billingRegime` as `local`, `flat`,
+`known_cloud` or `unlisted_cloud`.
+
+The default warning fires at the effective ceiling minus the braking margin. It can appear
 mid-turn, at most once per native checkpoint cycle. The archive count badge
 appears only at the start of a turn. Custom warnings stay between 72% and the
 default warning level. For small windows the 72% floor takes priority. Each of the last 20
@@ -242,7 +277,8 @@ billing depend on the host.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| AGY_LIVE_COMPACT_CEILING | automatic | Override the plugin's context ceiling |
+| AGY_LIVE_COMPACT_CEILING | automatic | Set a ceiling bounded by the verified host limit |
+| AGY_LIVE_COMPACT_BILLING_MODE | auto | Select `auto`, `metered`, `local` or `flat` |
 | AGY_LIVE_COMPACT_MIN_TOKENS | 1300 | Absolute floor, including under pressure |
 | AGY_LIVE_COMPACT_WARN_TOKENS | dynamic | Warn once per compaction generation |
 | AGY_LIVE_COMPACT_USER_BADGE | 1 | Set to 0 to disable user-only offload badges |

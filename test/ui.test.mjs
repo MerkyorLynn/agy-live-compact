@@ -9,7 +9,7 @@ const overview = {
   activeSession: { conversationId: 'alpha', cacheHitRate: 0.983, archivedOutputs: 2,
     promptTokens: 412000, cacheReadTokens: 404996, savedTokens: 1230, thresholdTokens: 3115,
     preset: 'latest', frozen: false, tau: 13.25, offload_q: 0.125, p90: 9200, brakingMargin: 18800,
-    ceiling: 450000, checkpointWarnTokens: 431200 },
+    ceiling: 450000, checkpointWarnTokens: 431200, billingRegime: 'known_cloud' },
   archives: [{ target, commandCue: 'cat', lines: 22, savedTokens: 1230 }],
   recentSessions: [{ conversationId: 'beta' }],
   checkpoints: [{ target: 'checkpoint:' + '2'.repeat(32), summary: 'Milestone' }]
@@ -59,7 +59,7 @@ for (const conversation of [true, false]) {
     }
     const init = await request('ui/initialize')
     assert.equal(init.params.appInfo.name, 'Live Compact')
-    assert.equal(init.params.appInfo.version, '0.2.5')
+    assert.equal(init.params.appInfo.version, '0.3.0')
     const hostCapabilities = { serverTools: {}, ...(conversation && { updateModelContext: {} }) }
     await send({ id: init.id, result: { protocolVersion: init.params.protocolVersion,
       hostInfo: { name: 'test', version: '1' }, hostCapabilities, hostContext: { theme: 'dark' } } })
@@ -70,6 +70,7 @@ for (const conversation of [true, false]) {
     assert.equal(el('prompt').textContent, '412,000')
     assert.equal(el('ceiling').textContent, '/ 450K')
     assert.equal(el('pressure').max, 450000)
+    assert.match(el('threshold').textContent, /known cloud/)
     assert.match(el('rows').textContent, /ingress:/)
     await send({ method: 'ui/notifications/host-context-changed',
       params: { theme: 'light', styles: { variables: { '--color-text-primary': '#121212' } } } })

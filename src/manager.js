@@ -148,6 +148,18 @@ priorReleases.push({
   digests: { ...v024Digests, 'README.md': 'fcaaa6a910f321d1', 'src/manager.js': '9a7c063d91f5fe8b' }
 })
 
+// v0.2.5 (1e0dca9) added the verbatim JSON preview module.
+priorReleases.push({
+  matcher: '*',
+  digests: { ...v024Digests, 'README.md': 'ae24ed299000d229', 'NOTICE': 'e026a59f26504f74',
+    'plugin.json': 'd674d357ba2b0b97', 'bin/agy-live-compact.js': '5d9aa1dd8bbce7b6',
+    'src/context.js': '96c795f896dd257b', 'src/external-mcp.js': '9d283b39134bc752',
+    'src/hook-cli.js': '6ddf3a216a0035ae', 'src/json-preview.js': '3cf58fa9573fb061',
+    'src/manager.js': '464dbc6fc292b7da', 'src/mcp-server.js': '39954d90cd7448d6',
+    'src/shell-runner.js': 'eb396cf60fc10c0e', 'src/storage.js': '0a9e973284440cfa',
+    'src/ui/app.js': '251ee8b14b5f07bd', 'src/ui/dashboard.html': 'e6227a7aeb42cb1f' }
+})
+
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
   const { hooks, mcp } = layout(process.platform, data)

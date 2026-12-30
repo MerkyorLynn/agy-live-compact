@@ -4,7 +4,10 @@ const { basename, dirname, join, resolve, parse } = require('node:path')
 const { homedir, tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { economics, observeFiles, policyEnv, POLICY_KEYS, hasSessionPreset } = require('./penro-policy')
+const { isDeepStrictEqual } = require('node:util')
+const { economics, observeFiles, observeHostModel, registerToolRoute, observeBilling,
+  policyEnv, POLICY_KEYS, hasSessionPreset } = require('./penro-policy')
+const { modelIdentity, modelWindow, toolModelName } = require('./penro-rates')
 const CAP = 256 * 1024 ** 2
 const digest = data => createHash('sha256').update(data).digest('hex')
 const win = process.platform === 'win32'
@@ -395,12 +398,34 @@ function snapshot(root, id) {
   return state
 }
 
+function sameBilling({ provider, baseUrl, cost }, billing) {
+  const next = observeBilling({ provider, baseUrl, cost }, billing)
+  return next.provider === provider && next.baseUrl === baseUrl && isDeepStrictEqual(next.cost, cost)
+}
+
 // A policy change also matters when a tool stays inline. Avoid a write for
 // unchanged settings and leave unrelated wildcard events on their fast path.
-function hookSnapshot(root, id, env) {
-  const s = snapshot(root, id)
-  if (s.hookPolicy && POLICY_KEYS.every(key => s.hookPolicy[key] === (env[key] ?? null))) return s
-  return update(root, id, state => state, env)
+function hookSnapshot(root, id, env, modelName, billing = {}, callKey, transcriptPath) {
+  const window = modelWindow(modelName)
+  const hasBilling = Object.keys(billing).length > 0
+  // An auto selector has no model identity, but changing its window can
+  // consume newer transcript billing before this call is registered.
+  const sameRoute = s => (!window || window === s.explicitModelWindow) && (!modelIdentity(modelName) ||
+    toolModelName(s.latestModel, modelName, billing.provider) === s.latestModel) && sameBilling(s, billing)
+  // Even an identical card is new host evidence if only the transcript
+  // supplied it before. Persist it before that row can slide out of the tail.
+  if (!callKey && !hasBilling) {
+    const s = snapshot(root, id)
+    if (sameRoute(s) &&
+        s.hookPolicy && POLICY_KEYS.every(key => s.hookPolicy[key] === (env[key] ?? null))) return s
+  }
+  return update(root, id, state => {
+    const changed = !sameRoute(state)
+    observeHostModel(state, modelName, { tool: true, provider: billing.provider, transcriptPath })
+    observeBilling(state, billing)
+    registerToolRoute(state, callKey, changed || hasBilling)
+    return state
+  }, env)
 }
 
 const NONCE_TAIL = 32
@@ -501,7 +526,14 @@ function applyDelivery(s) {
 function load(root, id, { writing, hookEnv, cleanup, warm } = {}) {
   if (!warm) flushReads()
   const state = snapshot(root, id)
-  if (!writing) delete state.staleWrittenMarkers
+  // Retire the old partial-file fingerprint on the next session write.
+  delete state.transcriptFingerprint
+  if (!writing) {
+    delete state.staleWrittenMarkers
+    delete state.transcriptSnapshot
+    delete state.lastCheckpointNotifiedStep
+    delete state.pendingRecovery
+  }
   if (state.pendingDelivery) {
     const { claim } = state.pendingDelivery
     const path = writtenMarker(join(root, 'sessions'), claim)
@@ -622,5 +654,5 @@ function logError(root, error) {
 
 module.exports = {
   CAP, digest, session, directory, privateDirectory, regular, readFile, atomic, locked, json, save, withDataRoot, errorMessage,
-  dataRoot, snapshot, hookSnapshot, load, update, editSession, SKIP_SAVE, reserveNonce, recordRead, flushReads, sessions, active, implicitSession, logError
+  dataRoot, snapshot, hookSnapshot, sameBilling, load, update, editSession, SKIP_SAVE, reserveNonce, recordRead, flushReads, sessions, active, implicitSession, logError
 }
