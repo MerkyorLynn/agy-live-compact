@@ -66,21 +66,28 @@ test('MCP exposes descriptive fields and accepts exact pointers without schema p
   for (const action of ['disable', 'enable']) assert.ok(schema.properties.action.enum.includes(action))
 })
 
-test('120-line default, 400-line ranges, explicit limits and resumed pages count once per turn', t => {
+test('120-line default, 400-line requests and byte-limited continuations count once per turn', t => {
   const f = fixture(t)
   f.hook('SessionStart')
   const target = store(f, 'needle\n'.repeat(501))
   const read = options => call(ctx, { action: 'read', target, ...options })
-  const [first, last, range, invalid, find, badFind] = rpc(f,
+  const [first, second, range, invalid, find, badFind] = rpc(f,
     read(), read({ offset: 121, limit: 400 }), read({ target: target + '#L2-L501' }),
     read({ limit: 401 }), call(ctx, { action: 'find', target, query: 'needle', offset: 100 }),
     call(ctx, { action: 'find', query: 'needle', limit: 201 }))
   assert.equal(first.structuredContent.lines.length, 120)
   assert.equal(first.structuredContent.nextLine, 121)
-  assert.equal(last.structuredContent.lines.length, 381)
+  for (const res of [second, range]) {
+    const { lines, nextLine } = res.structuredContent
+    assert.ok(lines.length > 120 && lines.length < 400)
+    assert.equal(nextLine, lines.at(-1).line + 1)
+    assert.ok(Buffer.byteLength(res.content[0].text, 'utf8') <= 7500)
+  }
+  assert.equal(range.structuredContent.lines[0].line, 2)
+  const [last] = rpc(f, read({ offset: second.structuredContent.nextLine, limit: 400 }))
+  assert.deepEqual([first, second, last].flatMap(r => r.structuredContent.lines),
+    Array.from({ length: 501 }, (_, i) => ({ line: i + 1, text: 'needle' })))
   assert.equal(last.structuredContent.nextLine, undefined)
-  assert.equal(range.structuredContent.lines.length, 400)
-  assert.equal(range.structuredContent.nextLine, 402)
   assert.ok(invalid.isError && badFind.isError)
   assert.equal(find.structuredContent.hits[0].line, 100)
   assert.equal(f.state().recallHits, 1)
@@ -117,17 +124,74 @@ test('checkpoint aliases share feedback while directory views, empty pages and f
 test('long Unicode pages preserve surrogate pairs within and between lines', t => {
   const f = fixture(t)
   f.hook('SessionStart')
-  const prefix = 'x'.repeat(23999)
   for (const newline of ['', '\n']) {
+    // Leave three bytes for the four-byte emoji after the line frame.
+    const prefix = 'x'.repeat((newline ? 7323 : 7344) - 3)
     const target = store(f, prefix + newline + '😀end')
     const [page] = rpc(f, call(ctx, { action: 'read', target }))
     const { lines, nextLine, nextCharOffset } = page.structuredContent
     assert.deepEqual(lines, [{ line: 1, text: prefix }])
     assert.equal(nextLine, newline ? 2 : 1)
-    assert.equal(nextCharOffset, newline ? undefined : 23999)
+    assert.equal(nextCharOffset, newline ? undefined : prefix.length)
     const [tail] = rpc(f, call(ctx, { action: 'read', target, offset: nextLine, charOffset: nextCharOffset }))
     assert.equal(tail.structuredContent.lines[0].text, '😀end')
   }
+})
+
+test('read limits serialized UTF-8 bytes and keeps the maximal whole-code-point prefix', t => {
+  const f = fixture(t)
+  for (const unit of ['a', '汉', '😀', '\u001b"\\']) {
+    const text = unit.repeat(Math.ceil(8000 / (Buffer.byteLength(JSON.stringify(unit)) - 2)))
+    const target = store(f, text)
+    const read = cursor => call(ctx, { action: 'read', target, ...cursor })
+    const [res] = rpc(f, read())
+    const { lines, nextLine, nextCharOffset } = res.structuredContent
+    const head = lines[0].text
+    assert.ok(Buffer.byteLength(res.content[0].text, 'utf8') <= 7500)
+    assert.ok(head.isWellFormed())
+    assert.equal(nextLine, 1)
+    assert.equal(nextCharOffset, head.length)
+    const next = String.fromCodePoint(text.codePointAt(nextCharOffset))
+    assert.ok(Buffer.byteLength(JSON.stringify(head + next)) - 2 > 7344)
+    const [tail] = rpc(f, read({ offset: nextLine, charOffset: nextCharOffset }))
+    assert.ok(Buffer.byteLength(tail.content[0].text, 'utf8') <= 7500)
+    assert.equal(head + tail.structuredContent.lines[0].text, text)
+  }
+})
+
+test('a fully escaped 240-character query hit stays inline without changing the page', t => {
+  const f = fixture(t)
+  const target = store(f, '\u001b'.repeat(2000))
+  const read = { action: 'read', target }
+  const [plain, res] = rpc(f, call(ctx, read), call(ctx, { ...read, query: '\u001b' }))
+  const { hit, ...page } = res.structuredContent
+  assert.equal(hit.text, '\u001b'.repeat(240))
+  assert.deepEqual(page, plain.structuredContent)
+  assert.ok(Buffer.byteLength(res.content[0].text, 'utf8') <= 9100)
+})
+
+test('find with limit 200 resumes at the first excluded match and credits only returned archives', t => {
+  const f = fixture(t)
+  f.hook('SessionStart')
+  const row = 'needle' + '\u001b'.repeat(154) + '\n'
+  const older = store(f, row.repeat(2))
+  const meta = join(f.root, 'shadow', 'v3', digest(f.input.conversationId), older.slice(8) + '.meta.json')
+  fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta)), createdAt: 1 }))
+  const newer = store(f, row.repeat(7))
+  const find = { action: 'find', query: 'needle', limit: 200 }
+  const [res] = rpc(f, call(ctx, find))
+  assert.ok(Buffer.byteLength(res.content[0].text, 'utf8') <= 8000)
+  const { hits, truncated, narrowingHint } = res.structuredContent
+  assert.ok(truncated)
+  assert.deepEqual(hits.map(h => h.target), Array(7).fill(newer))
+  assert.match(narrowingHint, /^7 matches returned.*offset 8\.$/)
+  assert.deepEqual(f.state().recentReads, [newer])
+  const [tail, , paper] = rpc(f, call(ctx, { ...find, offset: 8 }),
+    call(ctx, { action: 'configure', preset: 'paper-v1' }), call(ctx, find))
+  assert.deepEqual(tail.structuredContent.hits.map(h => [h.target, h.line]), [[older, 1], [older, 2]])
+  assert.equal(tail.structuredContent.truncated, false)
+  assert.deepEqual(paper.structuredContent.hits, hits)
+  assert.equal(paper.structuredContent.narrowingHint, undefined)
 })
 
 test('a failed multi-archive search commits no feedback even after a match', t => {
@@ -159,10 +223,19 @@ test('active session, ranged and continued reads, structured save, isolated app 
     call(app, { action: 'overview' }), call(app, checkpoint), call(pane))
   assert.deepEqual(range.structuredContent.lines, [{ line: 2, text: 'two' }, { line: 3, text: 'three' }])
   assert.equal(slice.structuredContent.lines[0].text, 'wo')
-  assert.equal(long.structuredContent.nextCharOffset, 24000)
-  const [tail] = rpc(f, call(ctx, { action: 'read', target,
-    offset: long.structuredContent.nextLine, charOffset: long.structuredContent.nextCharOffset }))
-  assert.equal(tail.structuredContent.lines[0].text, 'Z'.repeat(4000))
+  let page = long.structuredContent
+  let body = page.lines[0].text
+  assert.ok(page.nextCharOffset < 7500)
+  while (page.nextLine) {
+    assert.equal(page.nextLine, 4)
+    assert.equal(page.nextCharOffset, body.length)
+    const [tail] = rpc(f, call(ctx, { action: 'read', target,
+      offset: page.nextLine, charOffset: page.nextCharOffset }))
+    page = tail.structuredContent
+    assert.ok(page.lines[0].text.length > 0)
+    body += page.lines[0].text
+  }
+  assert.equal(body, 'Z'.repeat(28000))
   assert.equal(saved.structuredContent.target, anchor.structuredContent.target)
   assert.deepEqual(anchor.structuredContent.archives, [target])
   assert.equal(find.structuredContent.hits[0].line, 3)
@@ -584,7 +657,7 @@ test('long-line search paginates matches, keeps UTF-16 snippets whole and jumps 
 
 test('read query returns a bounded, well-formed hit beyond the page without moving the cursor', t => {
   const f = fixture(t)
-  const first = 'a'.repeat(24010)
+  const first = 'a'.repeat(7510)
   const rest = 'match' + 'x'.repeat(234) + '😀' + ' match'
   const target = store(f, first + rest + '\nfooter')
   const read = args => call(ctx, { action: 'read', target, ...args })
@@ -594,7 +667,8 @@ test('read query returns a bounded, well-formed hit beyond the page without movi
     read({ query: '/x/z' }))
   const { hit, ...page } = withHit.structuredContent
   assert.deepEqual(page, plain.structuredContent)
-  assert.equal(page.nextCharOffset, 24000)
+  assert.equal(page.nextCharOffset, page.lines[0].text.length)
+  assert.ok(page.nextCharOffset < hit.charOffset)
   assert.deepEqual(hit, { line: 1, charOffset: first.length, matchLength: 5, text: rest.slice(0, 239), more: true })
   assert.ok(hit.text.isWellFormed())
   assert.deepEqual(next.structuredContent.hit, { line: 1, charOffset: first.length + rest.lastIndexOf('match'),

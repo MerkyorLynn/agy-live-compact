@@ -8,6 +8,8 @@ const { readable } = require('./structure-view')
 
 const exactCheckpoint = /^checkpoint:[a-f0-9]{32}$/
 const SCAN = 64 * 1024 ** 2
+const READ_PAGE_BYTES = 7500
+const FIND_PAGE_BYTES = 8000
 function positive(n, fallback, min = 1) {
   if (n === undefined) return fallback
   if (!Number.isSafeInteger(n) || n < min) throw Error('Invalid range')
@@ -88,12 +90,15 @@ function read(root, id, args) {
   const text = args.readable ? readable(raw) : raw
   const out = { target, lines: [], trailingNewline: text.endsWith('\n') }
   if (args.readable) out.readable = true
-  let room = 24000
+  // Reserve both cursors. The optional query hit has separate inline headroom.
+  const envelope = Buffer.byteLength(JSON.stringify({ target, lines: [], trailingNewline: out.trailingNewline,
+    ...(args.readable && { readable: true }), nextLine: 999999999, nextCharOffset: 999999999 }))
+  let room = READ_PAGE_BYTES - envelope
   for (let p = 0, line = 1; p < text.length && line <= last; line++) {
     let end = text.indexOf('\n', p)
     if (end < 0) end = text.length
     if (line >= first) {
-      if (!room || out.lines.length === limit) {
+      if (room <= 0 || out.lines.length === limit) {
         out.nextLine = line
         break
       }
@@ -102,19 +107,34 @@ function read(root, id, args) {
       if (line === first && /[\uDC00-\uDFFF]/.test(text[p + firstColumn])) firstColumn--
       const column = line === first ? firstColumn : 0
       const start = p + column
-      let stop = Math.min(end, start + room)
-      // Keep a surrogate pair together, even with one unit left on this page.
-      if (stop < end && /[\uDC00-\uDFFF]/.test(text[stop])) stop--
-      if (stop === start && stop < end) {
+      const full = text.slice(start, end)
+      const comma = out.lines.length ? 1 : 0
+      const fullCost = comma + Buffer.byteLength(JSON.stringify({ line, text: full }))
+      if (fullCost <= room) {
+        out.lines.push({ line, text: full })
+        room -= fullCost
+      } else {
+        const frameCost = comma + Buffer.byteLength('{"line":' + line + ',"text":""}')
+        const textBudget = room - frameCost
+        const fits = stop => Buffer.byteLength(JSON.stringify(text.slice(start, stop))) - 2 <= textBudget
+        let lo = start, hi = Math.min(end, start + Math.max(0, textBudget))
+        while (lo < hi) {
+          let mid = Math.ceil((lo + hi) / 2)
+          if (/[\uDC00-\uDFFF]/.test(text[mid])) mid--
+          if (mid === lo) break
+          if (fits(mid)) lo = mid
+          else hi = mid - 1
+        }
+        // The last midpoint may have backed up over a pair that still fits.
+        if (lo + 2 <= end && /[\uD800-\uDBFF]/.test(text[lo]) && fits(lo + 2)) lo += 2
+        const stop = lo
         out.nextLine = line
-        break
-      }
-      const slice = text.slice(start, stop)
-      out.lines.push({ line, text: slice })
-      room -= slice.length
-      if (p + column + slice.length < end) {
-        out.nextLine = line
-        out.nextCharOffset = column + slice.length
+        if (stop === start) {
+          if (column) out.nextCharOffset = column
+          break
+        }
+        out.lines.push({ line, text: text.slice(start, stop) })
+        out.nextCharOffset = column + (stop - start)
         break
       }
     }
@@ -201,6 +221,8 @@ function find(root, id, args) {
   const limit = Math.min(positive(args.limit, 20), 200)
   let skip = positive(args.offset, 1) - 1
   let scannedBytes = 0, truncated = false
+  let hitBudget = FIND_PAGE_BYTES - 220 // Envelope and optional narrowing hint.
+  let byteTruncated = false
   const hits = []
   const matched = []
   const deadline = performance.now() + spec.budget
@@ -210,18 +232,25 @@ function find(root, id, args) {
     scannedBytes += data.length
     const result = scan(spec, { text: data.toString(), target: row.target, limit: limit - hits.length, skip }, deadline)
     skip = result.skip
-    if (result.hits.length) {
-      matched.push(meta)
-      hits.push(...result.hits)
+    const before = hits.length
+    for (const h of result.hits) {
+      const cost = (hits.length ? 1 : 0) + Buffer.byteLength(JSON.stringify(h))
+      if (hits.length > 0 && cost > hitBudget) {
+        truncated = byteTruncated = true
+        break
+      }
+      hits.push(h)
+      hitBudget -= cost
     }
-    if (hits.length >= limit) { truncated = true; break }
+    if (hits.length > before) matched.push(meta)
+    if (byteTruncated || hits.length >= limit) { truncated = true; break }
   }
   // A later timeout or corrupt record must not train the policy on a failed search.
   const result = { hits, scannedBytes, truncated }
-  if (args.limit === undefined && hits.length === 20) {
+  if ((args.limit === undefined && hits.length === 20) || byteTruncated) {
     try {
       if (economics(load(root, reader)).preset !== 'paper-v1') {
-        result.narrowingHint = '20 matches returned. Narrow the query or target, or continue with offset ' +
+        result.narrowingHint = hits.length + ' matches returned. Narrow the query or target, or continue with offset ' +
           ((args.offset ?? 1) + hits.length) + '.'
       }
     } catch { /* A reader's optional hint must not discard verified matches. */ }

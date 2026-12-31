@@ -19,7 +19,7 @@ const ranges = {
   frozen: { type: 'boolean', description: 'Configure pauses wrapping and warnings when true. Native recovery stays available.' },
   preset: { ...text('Session policy for configure. vnext aliases latest.'), enum: ['latest', 'vnext', 'paper-v1', 'experimental'] },
   offset: { type: 'integer', minimum: 1, description: 'One-based line for read or match for find. A #L range overrides this value. Resume from nextLine.' },
-  limit: { type: 'integer', minimum: 1, maximum: 400, description: 'Read defaults to 120 lines, up to 400 lines and 24,000 UTF-16 units. An explicit range requests its full span up to those caps. Find defaults to 20 matches, maximum 200.' },
+  limit: { type: 'integer', minimum: 1, maximum: 400, description: 'Read defaults to 120 lines, up to 400. An explicit range requests its full span up to 400 lines. Each page allows ~7.5 KB of serialized JSON before an optional query hit to stay inline. Find defaults to 20 matches, maximum 200, up to 8 KB per page.' },
   charOffset: { type: 'integer', minimum: 0, description: 'Zero-based UTF-16 position within the first line. For a find hit, use its charOffset with line as offset. For long lines pass nextCharOffset with nextLine as offset.' }
 }
 function schema(properties, actions) {
