@@ -176,6 +176,17 @@ for (const readme of ['df4f7143f12116bc', 'cdec2be4b0bd5416', '07fac8f77dcd5b87'
   })
 }
 
+// v0.3.1 (e9194ec) and the reordered README on main (e927abb).
+const v030 = priorReleases.at(-1)
+for (const readme of ['e4a0254adb83e764', 'ca5d4a4a5b71fa1c']) {
+  priorReleases.push({
+    matcher: '*',
+    digests: { ...v030.digests, 'README.md': readme, 'NOTICE': '1dcb145b1347ead0',
+      'plugin.json': '6ede0a03a45bd668', 'src/manager.js': '2e9988563fdad60d',
+      'src/storage.js': '2b0865b5a4dfdc97', 'src/ui/dashboard.html': '6b7f11bcdcf5e0fa' }
+  })
+}
+
 function bundle(data) {
   const entries = new Map(paths.map(path => [path, readFile(join(source, path))]))
   const { hooks, mcp } = layout(process.platform, data)

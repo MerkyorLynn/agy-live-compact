@@ -9,10 +9,11 @@ import { reply } from '../src/mcp-server.js'
 
 const priorPaths = paths.filter(path => path !== 'src/json-preview.js')
 
-const v030Revisions = ['v0.3.0', 'b5aec4671faf58ab77e154f34f1f9726b76fe36b', 'c5b5021703276bcaf59f5c2355c67564373600da']
+const v03Revisions = ['v0.3.0', 'b5aec4671faf58ab77e154f34f1f9726b76fe36b', 'c5b5021703276bcaf59f5c2355c67564373600da',
+  'v0.3.1', 'e927abb4284c01fec9b6e9bd7c1e0839e8dfc46d']
 
 function writePriorBundle(plugin, revision) {
-  for (const path of revision === 'v0.2.5' || v030Revisions.includes(revision) ? paths : priorPaths) {
+  for (const path of revision === 'v0.2.5' || v03Revisions.includes(revision) ? paths : priorPaths) {
     const target = join(plugin, path)
     fs.mkdirSync(join(target, '..'), { recursive: true })
     const bytes = run('git', ['show', revision + ':' + path], { encoding: 'buffer' })
@@ -98,7 +99,7 @@ test('pack dry run contains only runtime files and package documentation', t => 
   const p = run(win ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], { shell: win, env })
   assert.equal(p.status, 0, p.stderr)
   const [pack] = JSON.parse(p.stdout)
-  assert.equal(pack.id, 'agy-live-compact@0.3.1')
+  assert.equal(pack.id, 'agy-live-compact@0.3.2')
   assert.equal(json('plugin.json').version, pkg.version)
   assert.equal(fs.readFileSync('NOTICE', 'utf8').split('\n')[0], pkg.name + ' ' + pkg.version)
   for (const file of ['README.md', 'README.en.md', 'CHANGELOG.md']) {
@@ -112,19 +113,19 @@ test('pack dry run contains only runtime files and package documentation', t => 
   assert.deepEqual(pack.files.map(f => f.path).sort(), [...paths, 'package.json', 'CHANGELOG.md', 'README.en.md'].sort())
 })
 
-test('v0.3.1 documentation, plugin, package and generated dashboard stay synchronized', () => {
-  const version = '0.3.1'
+test('v0.3.2 documentation, plugin, package and generated dashboard stay synchronized', () => {
+  const version = '0.3.2'
   for (const file of ['package.json', 'package-lock.json', 'plugin.json']) {
     assert.equal(json(file).version, version)
   }
   for (const file of ['README.md', 'README.en.md']) {
     const text = fs.readFileSync(file, 'utf8')
-    assert.match(text, /^## (?:Install|安装与检查) v0\.3\.1$/m)
+    assert.match(text, /^## (?:Install|安装与检查) v0\.3\.2$/m)
     assert.doesNotMatch(text, /(?:\/(?:Users|home|private|tmp)\/|\b[A-Z]:[\\/]|~\/|file:\/\/|\.gemini\/)/i)
     assert.match(text, /100,000/)
   }
-  assert.match(fs.readFileSync('CHANGELOG.md', 'utf8'), /^# Changelog\s+## \[0\.3\.1\]/)
-  assert.match(fs.readFileSync('src/ui/dashboard.html', 'utf8'), /"0\.3\.1"/)
+  assert.match(fs.readFileSync('CHANGELOG.md', 'utf8'), /^# Changelog\s+## \[0\.3\.2\]/)
+  assert.match(fs.readFileSync('src/ui/dashboard.html', 'utf8'), /"0\.3\.2"/)
 })
 
 test('session CLI presets, aliases and freeze survive fresh processes and keep config untouched', t => {
@@ -170,7 +171,7 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
   const res = cli('install')
   assert.equal(res.changed, true)
   assert.equal(res.upgraded, true)
-  assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.1')
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.2')
   assert.equal(json(join(plugin, 'mcp_config.json')).mcpServers['live-compact'].args.at(-1), data)
   assert.ok(cli('doctor').ok)
   assert.equal(invoke('doctor').status, 0)
@@ -179,7 +180,7 @@ test('seamless atomic upgrade from unmodified v0.1.0 release preserves custom da
 for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac360e8c',
   'v0.2.3', 'f16baf92db9546bf3e922677044d2de4f88961f8',
   'v0.2.4', '26ce6b93c351104030d6ed80008a130fdae471b1', '1a90c3f1ee41ff955db9b8d0f3d8d78d3b324841',
-  '48c64f01f6ea0f1d5aa5714c8cfd1bb5f0fba6e2', 'v0.2.5', ...v030Revisions]) {
+  '48c64f01f6ea0f1d5aa5714c8cfd1bb5f0fba6e2', 'v0.2.5', ...v03Revisions]) {
   test('verified upgrade from ' + revision + ' rejects changes and preserves the vault', t => {
     const { plugin, cli, invoke, root } = setup(t)
     const tagged = run('git', ['rev-parse', '--verify', revision + '^{commit}'])
@@ -187,6 +188,7 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
     if (revision === 'v0.2.4') assert.equal(tagged.stdout.trim(), 'ae1bea3015f66428da77493cc6d24f752a39a74c')
     if (revision === 'v0.2.5') assert.equal(tagged.stdout.trim(), '1e0dca943f9622bf2118c1b41dda7205ebc67638')
     if (revision === 'v0.3.0') assert.equal(tagged.stdout.trim(), '0bd1c50052ebb66ea6b3c04ae75c1ea853167eb1')
+    if (revision === 'v0.3.1') assert.equal(tagged.stdout.trim(), 'e9194ecc9d8756b4baa928a14741efa1fc97631a')
     const data = join(root, 'prior vault')
     const { hooks, mcp } = layout(process.platform, data)
     writePriorBundle(plugin, revision)
@@ -251,7 +253,7 @@ for (const revision of ['v0.2.1', 'v0.2.2', 'a9b5d4eee128e867f145fdea552a87c7ac3
       fs.writeFileSync(file, original)
     }
     assert.equal(cli('install').upgraded, true)
-    assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.1')
+    assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.2')
     assert.deepEqual(json(join(plugin, 'mcp_config.json')), mcp)
     assert.deepEqual(json(join(plugin, 'hooks.json')), hooks)
     assert.equal(fs.readFileSync(join(data, 'keep'), 'utf8'), 'unchanged')
@@ -407,7 +409,7 @@ test('install retry cleans the verified backup left by a crash immediately after
     require('./src/manager').manage(process.argv[2])
   `, plugin, join(plugin, '../..')], { env })
   assert.equal(crash.status, 77, crash.stderr)
-  assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.1')
+  assert.equal(json(join(plugin, 'plugin.json')).version, '0.3.2')
   const retired = join(parent, fs.readdirSync(parent).find(n => /^\.agy-live-compact-[a-f0-9-]{36}$/.test(n)))
   assert.equal(json(join(retired, 'plugin.json')).version, '0.2.4')
   cli('install')

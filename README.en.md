@@ -7,7 +7,20 @@
 Native plugin for Google Antigravity 2.0 App, Antigravity IDE and the `agy` CLI.
 Long commands and completed external MCP text results get local, verifiable preview cards.
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
-and the global view. [中文](README.md) · v0.3.1 · Node.js 22+
+and the global view. [中文](README.md) · v0.3.2 · Node.js 22+
+
+## v0.3.2
+
+2026-12-31 · Thanks to @ercha for reporting [#6](https://github.com/MerkyorLynn/agy-live-compact/issues/6).
+
+- `live_compact_context` now measures serialized JSON in UTF-8 bytes. Pages stay below the Desktop App’s ~10 KB inline MCP limit, with up to 7.5 KB for `read` (plus an optional `hit`) and 8 KB for `find`. This avoids the extra `read_file` round-trip caused by double truncation in ~41.6% of the reported `read` recalls.
+- On Windows, a per-directory lock in `tmpdir()` serializes ACL setup. Each `editSession()` reuses `checkedDirs` during the update, fixing intermittent failures with concurrent sessions on Node 24.
+
+### Antigravity Desktop App vs. CLI (`agy`)
+
+The CLI does not truncate `run_command` at 10 KB. The Desktop App writes outputs over ~10 KB (~2,580 tokens) to disk and keeps a preview inline.
+On desktop, `savedTokens` counts raw output kept out of the transcript. For each such archive, a ~315-token diagnostic card replaces the ~2,580-token preview. Regex `find` and `checkpoint` anchors let you revisit the output.
+To keep command output under 10 KB inline, optionally set `AGY_LIVE_COMPACT_MIN_TOKENS=2600`. The threshold uses estimated tokens, so the byte cutoff is approximate.
 
 ## v0.3.1
 
@@ -95,7 +108,7 @@ Once streaming starts, the command keeps its live output without an archive card
 `AGY_LIVE_COMPACT_CLOSE_GRACE_MS` controls the post-exit wait (750 ms by default,
 up to 3,000 ms), with a 256 KiB limit per pipe.
 
-## Install v0.3.1
+## Install v0.3.2
 
 Review the code and approval policy before installing. With Node.js 22 or later,
 run the commands you need.
@@ -198,8 +211,8 @@ A complete `checkpoint:<id>` or `ingress:<id>` resolves to its owner.
 
 Lines and offset start at 1. Resume long lines at nextLine and nextCharOffset
 using zero-based UTF-16 charOffset. Reads default to 120 lines. A range or
-explicit limit can request up to 400 lines. Each page holds up to 24,000 UTF-16
-code units. Find uses literal text or slash-delimited patterns with a 250 ms regex
+explicit limit can request up to 400 lines. Each JSON page holds up to 7,500 bytes
+before the optional `hit`. Find uses literal text or slash-delimited patterns with a 250 ms regex
 deadline, scans up to 64 MiB and defaults to the selected session. Checkpoints
 keep the latest 20 anchors of up to 12,000 bytes each. A new native CHECKPOINT
 triggers a one-time directory of the latest anchor and up to 12 archive pointers.
@@ -209,8 +222,9 @@ the plugin discards that calibration and uses the configured limit or model esti
 Reads return the original text by default. In readable mode, `@@json-layout`
 records whitespace and `@@continued` splits long lines. Page by view line
 number and use `recoverBody` on the complete view to reconstruct the original.
-Find defaults to 20 original lines and accepts up to 200. With latest or experimental, reaching 20
-without an explicit limit adds a `narrowingHint` to the response.
+Find defaults to 20 matches and accepts up to 200, with an 8,000-byte JSON page limit.
+With latest or experimental, reaching the default 20 matches or cutting a page
+at the byte limit adds a `narrowingHint` with the next offset.
 
 Reading multiple pages or finding matches in the same archive counts as one
 recall per user turn. An exact ingress pointer credits its vault owner even if

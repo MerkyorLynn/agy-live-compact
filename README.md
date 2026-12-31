@@ -8,7 +8,20 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 `run_command` 输出和已完成的外部 MCP 文本结果保存在本机，留下预览和召回指针。
 已有对话前缀保持不变。侧栏和全局视图共用内置的 MCP App。
 
-[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.1 · Node.js 22+
+[English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.2 · Node.js 22+
+
+## v0.3.2
+
+2026-12-31 · 感谢 @ercha 报告 [#6](https://github.com/MerkyorLynn/agy-live-compact/issues/6)。
+
+- `live_compact_context` 按序列化后的 UTF-8 字节数分页。`read` 每页最多 7.5 KB（可选的 `hit` 另计），`find` 最多 8 KB，均低于桌面端约 10 KB 的 MCP 内联上限。报告中约 41.6% 的 `read` 召回曾被二次截断（“套娃”），现在可省去额外的 `read_file` 调用。
+- Windows 在 `tmpdir()` 中按目录加锁，串行初始化 ACL。`editSession()` 在单次更新内复用 `checkedDirs`，修复 Node 24 并发更新会话时的偶发失败。
+
+### Antigravity 桌面应用与 CLI（`agy`）
+
+`agy` 不会在 10 KB 处截断 `run_command`。桌面应用会把超过约 10 KB（约 2,580 tokens）的输出写入磁盘，只在对话里保留开头。
+因此，桌面端的 `savedTokens` 统计的是未写入对话的原始输出量。对这类长输出，归档后约 315 tokens 的诊断卡取代约 2,580 tokens 的内联预览，还可用正则 `find` 和 `checkpoint` 锚点回查。
+若希望小于 10 KB 的命令输出尽量保留在对话中，可设置 `AGY_LIVE_COMPACT_MIN_TOKENS=2600`。该阈值按估算的 token 数生效。
 
 ## v0.3.1
 
@@ -93,7 +106,7 @@ Windows 可复用已验证的私有目录，升级中断后可验证旧版本并
 开始实时输出后不再生成归档卡片。`AGY_LIVE_COMPACT_CLOSE_GRACE_MS` 控制命令退出后
 等待剩余输出的时间，默认 750 毫秒，最长 3,000 毫秒，每条管道最多再读取 256 KiB。
 
-## 安装与检查 v0.3.1
+## 安装与检查 v0.3.2
 
 安装前请先审查源码和命令权限。使用 Node.js 22 或更高版本，按需运行以下命令。
 
@@ -182,16 +195,16 @@ Unix 下保留 `bin/run-node.sh` 的执行权限。Windows 使用安装器生成
 
 用卡片中的真实 ID 替换占位符。行号、offset 从 1 开始。长行按 nextLine 与
 nextCharOffset 续读，字符位置从 0 开始。默认读取 120 行，显式指定范围或 limit
-时最多读取 400 行，每页最多 24,000 个 UTF-16
-代码单元。正则限时 250 ms，每次最多扫描 64 MiB。默认查询所选会话。
+时最多请求 400 行。每页 JSON 上限为 7,500 字节（不含可选的 `hit`），字符位置按 UTF-16 代码单元计。
+正则限时 250 ms，每次最多扫描 64 MiB。默认查询所选会话。
 锚点可加 `archives` 字符串数组，单条最多 12,000 字节，保留最近 20 条。
 检测到新的原生 CHECKPOINT 时，一次性注入最近锚点及最多 12 个归档指针。
 每次扫描只读取一次转录末尾最多 256 KiB，文件替换后也遵守这个上限。
 如果检查点前的模型用量记录已移出读取范围，插件会丢弃该次校准，改用配置的上限或模型估计值。
 默认读取原文。`readable` 视图中的 `@@json-layout` 保存原始空白，`@@continued`
 分段显示长行。按视图行号翻页，完整视图可用 `recoverBody` 还原。
-`find` 默认返回 20 条原文匹配，最多 200 条。在 latest 和 experimental 下，未指定 limit
-且达到上限时会附带 `narrowingHint`。
+`find` 默认返回 20 条原文匹配，最多请求 200 条，每页 JSON 最多 8,000 字节。
+在 latest 和 experimental 下，达到默认的 20 条或因字节上限截页时，会附带 `narrowingHint` 提示下一页的 offset。
 
 同一用户轮内，分页读取或多次搜索命中同一归档只计一次回查。使用完整的 ingress 指针时，
 即使活跃会话切换，回查也会计入归档所属会话。显式指定其他读取会话且该会话可写时，它也会收到

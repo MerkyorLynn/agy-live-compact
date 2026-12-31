@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2] - 2026-12-31
+
+- Thanks to @ercha for [#6](https://github.com/MerkyorLynn/agy-live-compact/issues/6). Limit serialized `live_compact_context` pages to 7.5 KB for `read` (plus the optional `hit`) and 8 KB for `find`. Staying below the Desktop App’s ~10 KB MCP cutoff avoids a second truncation and an extra `read_file` call, which affected ~41.6% of reported reads.
+- Serialize Windows ACL initialization with a per-directory lock in `tmpdir()` and reuse `checkedDirs` within each `editSession()` to fix intermittent concurrent updates on Node 24.
+
+The Desktop App previews ~10 KB (~2,580 tokens) of long `run_command` outputs and writes the rest to disk. The `agy` CLI has no such cutoff. Desktop `savedTokens` counts raw output kept out of the transcript. Each archived long output replaces that preview with a ~315-token diagnostic card, with regex `find` and `checkpoint` anchors for recall. Set `AGY_LIVE_COMPACT_MIN_TOKENS=2600` to keep smaller outputs inline based on estimated tokens.
+
 ## [0.3.1] - 2026-12-30
 
 - Fix a Windows race when multiple processes initialize the data or sessions directory. Retry ACL checks up to five times, reuse a verified grant, and stop immediately if the directory changes identity.
