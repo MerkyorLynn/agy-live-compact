@@ -189,9 +189,27 @@ function withDataRoot(path, options, use) {
 function sameDirectory(stat, prior) {
   return prior && stat.isDirectory() && prior.dev === stat.dev && prior.ino === stat.ino
 }
+function withAclLock(path, fn) {
+  const key = 'agy-acl-' + digest(resolve(path).toLowerCase()) + '.lock'
+  try { return locked(tmpdir(), fn, key, 30000) }
+  catch (error) { throw error.message === 'Vault busy or inaccessible' ? aclError() : error }
+}
+function withCheckedDirs(use) {
+  if (!win || checkedDirs) return use()
+  checkedDirs = new Map()
+  try { return use() }
+  finally { checkedDirs = undefined }
+}
 function directory(path, root = false, { readOnly = false } = {}) {
+  const s = directoryStat(path)
+  if (!win) return ensureDirectory(path, root, readOnly, s)
+  if (!s && readOnly) return
+  const prior = checkedDirs?.get(path)
+  if (s?.isDirectory() && sameDirectory(s, prior) && s.ctimeNs === prior.ctimeNs && (readOnly || prior.writable)) return path
+  return withAclLock(path, () => ensureDirectory(path, root, readOnly, directoryStat(path)))
+}
+function ensureDirectory(path, root, readOnly, s) {
   let created = false
-  let s = directoryStat(path)
   if (!s) {
     if (win && readOnly) return
     try {
@@ -205,8 +223,6 @@ function directory(path, root = false, { readOnly = false } = {}) {
   // Do not change permissions on an existing shared data root.
   if (!win && root && (s.mode & 0o022)) throw Error('Shared data directory')
   if (win) {
-    const prior = checkedDirs?.get(path)
-    if (!created && sameDirectory(s, prior) && s.ctimeNs === prior.ctimeNs && (readOnly || prior.writable)) return path
     const checkIdentity = () => {
       const current = directoryStat(path)
       if (!current || !sameDirectory(current, s)) throw aclError()
@@ -573,54 +589,56 @@ function update(root, id, fn, hookEnv, waitMs) {
 }
 
 function editSession(root, id, fn, { hookEnv, waitMs, warm } = {}) {
-  if (win) directory(root, true)
-  const dir = directory(join(root, 'sessions'))
-  return locked(dir, () => {
-    const cleanup = []
-    const s = load(root, id, { writing: true, hookEnv, cleanup, warm })
-    const journal = join(dir, id + '.reads')
-    const batch = journal + '.batch'
-    const hasBatch = fs.existsSync(batch)
-    const rotate = !hasBatch && fs.existsSync(journal)
-    if (rotate && !warm) fs.renameSync(journal, batch)
-    // Evaluate the warm request once. Until it commits, even the journal
-    // and any queued reads must remain untouched.
-    const step = s.calls
-    const offset = replayReads(s, rotate && warm ? journal : batch)
-    const buffered = warm && !hasBatch && queued.get(journal)
-    if (buffered) applyReads(s, buffered.join(''), step)
-    const result = fn(s, () => {
-      const { claim } = s.pendingDelivery
-      const path = writtenMarker(dir, claim)
-      try {
-        fs.writeFileSync(path, id, { flag: 'wx', mode: 0o600 })
-        cleanup.push(claim)
-      } catch (error) {
-        // If the marker alone failed, still try to persist the confirmation.
-        logError(root, error)
+  return withCheckedDirs(() => {
+    if (win) directory(root, true)
+    const dir = directory(join(root, 'sessions'))
+    return locked(dir, () => {
+      const cleanup = []
+      const s = load(root, id, { writing: true, hookEnv, cleanup, warm })
+      const journal = join(dir, id + '.reads')
+      const batch = journal + '.batch'
+      const hasBatch = fs.existsSync(batch)
+      const rotate = !hasBatch && fs.existsSync(journal)
+      if (rotate && !warm) fs.renameSync(journal, batch)
+      // Evaluate the warm request once. Until it commits, even the journal
+      // and any queued reads must remain untouched.
+      const step = s.calls
+      const offset = replayReads(s, rotate && warm ? journal : batch)
+      const buffered = warm && !hasBatch && queued.get(journal)
+      if (buffered) applyReads(s, buffered.join(''), step)
+      const result = fn(s, () => {
+        const { claim } = s.pendingDelivery
+        const path = writtenMarker(dir, claim)
+        try {
+          fs.writeFileSync(path, id, { flag: 'wx', mode: 0o600 })
+          cleanup.push(claim)
+        } catch (error) {
+          // If the marker alone failed, still try to persist the confirmation.
+          logError(root, error)
+        }
+        applyDelivery(s)
+      })
+      if (result === SKIP_SAVE) return result
+      if (warm && rotate) {
+        fs.renameSync(journal, batch)
+        // Fold only concurrent appends, but acknowledge the entire batch.
+        replayReads(s, batch, offset, step)
       }
-      applyDelivery(s)
-    })
-    if (result === SKIP_SAVE) return result
-    if (warm && rotate) {
-      fs.renameSync(journal, batch)
-      // Fold only concurrent appends, but acknowledge the entire batch.
-      replayReads(s, batch, offset, step)
-    }
-    s.updatedAt = Date.now()
-    Object.assign(s, economics(s))
-    spillNonces(dir, s)
-    // Persist cleanup intent in the same save as confirmation. Only earlier
-    // confirmations are safe to unlink before this save succeeds.
-    const stale = removeWritten(dir, s, s.staleWrittenMarkers ?? [])
-    if (stale.length || cleanup.length) s.staleWrittenMarkers = stale.concat(cleanup)
-    else delete s.staleWrittenMarkers
-    save(join(dir, id + '.json'), s)
-    if (buffered) queued.delete(journal)
-    removeWritten(dir, s, cleanup)
-    if (fs.existsSync(batch)) fs.rmSync(batch)
-    return result
-  }, '.' + session(id) + '.lock', waitMs)
+      s.updatedAt = Date.now()
+      Object.assign(s, economics(s))
+      spillNonces(dir, s)
+      // Persist cleanup intent in the same save as confirmation. Only earlier
+      // confirmations are safe to unlink before this save succeeds.
+      const stale = removeWritten(dir, s, s.staleWrittenMarkers ?? [])
+      if (stale.length || cleanup.length) s.staleWrittenMarkers = stale.concat(cleanup)
+      else delete s.staleWrittenMarkers
+      save(join(dir, id + '.json'), s)
+      if (buffered) queued.delete(journal)
+      removeWritten(dir, s, cleanup)
+      if (fs.existsSync(batch)) fs.rmSync(batch)
+      return result
+    }, '.' + session(id) + '.lock', waitMs)
+  })
 }
 
 function sessions(root) {
