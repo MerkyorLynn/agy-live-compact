@@ -10,6 +10,18 @@ Google Antigravity 2.0 App、Antigravity IDE 和 `agy` CLI 的原生插件。将
 
 [English](https://github.com/MerkyorLynn/agy-live-compact/blob/main/README.en.md) · v0.3.1 · Node.js 22+
 
+## v0.3.1
+
+Windows 上多个进程同时初始化数据目录或 `sessions` 时，权限检查遇到冲突会最多重试 5 次。
+每次重试先检查已有权限，其他进程已完成授权时无需重复写入。目录被替换时立即停止。
+
+## v0.3.0
+
+预警和 L1 归档共用同一个窗口上限。若插件设置为 500K、宿主上限为 200K、制动余量为 12K，
+两者都以 188K 为触发线。归档会计入即将返回的输出，因此可在下一次模型调用前生效。
+按照 Penro Loop v1.2.1 的规则，`latest` 跨轮累计归档未命中次数。
+侧栏显示 `AGY_LIVE_COMPACT_BILLING_MODE` 生效后的计费模式。
+
 ## 原生 1M 实测基准 · v0.3.0 · `Gemini Helium xhigh`（306/306 轮完赛）
 
 Antigravity CLI（官方订阅追加只读通道）· `gemini-helium-xhigh` · **原生 1M 上下文窗口**（`override=984K`，对齐 `arXiv:2612.27532` §4.2 表 3）。Stock 原版与 `v0.3.0` 各自完整跑完 `React-8` 连续 8 阶段全栈迁移与 `LongDS-145` 单会话 4 项目 145 轮（由独立裁判 `Kimi K3.2 Flash` 同口径终判），完整数据见 [`docs/benchmark-agy-v030-helium-1m.json`](docs/benchmark-agy-v030-helium-1m.json)：
@@ -68,18 +80,6 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`（官方订阅追加只读通�
 ![AGY Live Compact v0.2.1 论文对齐长程基准实测对比](docs/benchmark-agy-v021-paper-swe-longds.png)
 
 </details>
-
-## v0.3.1
-
-Windows 上多个进程同时初始化数据目录或 `sessions` 时，权限检查遇到冲突会最多重试 5 次。
-每次重试先检查已有权限，其他进程已完成授权时无需重复写入。目录被替换时立即停止。
-
-## v0.3.0
-
-预警和 L1 归档共用同一个窗口上限。若插件设置为 500K、宿主上限为 200K、制动余量为 12K，
-两者都以 188K 为触发线。归档会计入即将返回的输出，因此可在下一次模型调用前生效。
-按照 Penro Loop v1.2.1 的规则，`latest` 跨轮累计归档未命中次数。
-侧栏显示 `AGY_LIVE_COMPACT_BILLING_MODE` 生效后的计费模式。
 
 ### 命令输出与恢复
 

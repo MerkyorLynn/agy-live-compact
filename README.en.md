@@ -9,6 +9,21 @@ Long commands and completed external MCP text results get local, verifiable prev
 Earlier conversation prefixes stay untouched. The MCP App runs in the side pane
 and the global view. [中文](README.md) · v0.3.1 · Node.js 22+
 
+## v0.3.1
+
+On Windows, concurrent processes initializing the data or `sessions` directory
+retry permission checks up to five times. Each retry checks whether another
+process already secured the directory. If the directory changes identity, the
+operation stops immediately.
+
+## v0.3.0
+
+Warnings and L1 offloading now share one ceiling. With a 500K plugin setting
+and a 200K host limit, a 12K braking margin puts both thresholds at 188K.
+Offloading counts the incoming result, so it can act before the next model step.
+Penro Loop v1.2.1 keeps archive misses cumulative in `latest`. The dashboard
+shows the billing regime selected by `AGY_LIVE_COMPACT_BILLING_MODE`.
+
 ## Native 1M Benchmark · v0.3.0 · `Gemini Helium xhigh` (306/306 paired turns completed)
 
 Antigravity CLI (official append-only subscription channel) · `gemini-helium-xhigh` · **Native 1M context window** (`override=984K`, aligned with `arXiv:2612.27532` §4.2 Table 3). Stock and `v0.3.0` each completed all 8 consecutive `React-8` full-stack migration stages and 145 single-session `LongDS-145` turns (uniformly judged by `Kimi K3.2 Flash`). Raw JSON metrics: [`docs/benchmark-agy-v030-helium-1m.json`](docs/benchmark-agy-v030-helium-1m.json).
@@ -64,21 +79,6 @@ Antigravity CLI `1.6.4` · `gemini-4-neon-xhigh`, LongDS-Bench v1.1 Lite (94 con
 ![AGY Live Compact v0.2.1 Paper-Aligned SWE + LongDS Benchmark](docs/benchmark-agy-v021-paper-swe-longds.png)
 
 </details>
-
-## v0.3.1
-
-On Windows, concurrent processes initializing the data or `sessions` directory
-retry permission checks up to five times. Each retry checks whether another
-process already secured the directory. If the directory changes identity, the
-operation stops immediately.
-
-## v0.3.0
-
-Warnings and L1 offloading now share one ceiling. With a 500K plugin setting
-and a 200K host limit, a 12K braking margin puts both thresholds at 188K.
-Offloading counts the incoming result, so it can act before the next model step.
-Penro Loop v1.2.1 keeps archive misses cumulative in `latest`. The dashboard
-shows the billing regime selected by `AGY_LIVE_COMPACT_BILLING_MODE`.
 
 ### Command output and recovery
 
