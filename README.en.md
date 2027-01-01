@@ -37,15 +37,15 @@ Offloading counts the incoming result, so it can act before the next model step.
 Penro Loop v1.2.1 keeps archive misses cumulative in `latest`. The dashboard
 shows the billing regime selected by `AGY_LIVE_COMPACT_BILLING_MODE`.
 
-## Native 1M Benchmark · v0.3.0 · `Gemini Helium xhigh` (306/306 paired turns completed)
+## Native 1M Benchmark · v0.3.2 · `Gemini Helium xhigh` (306/306 paired turns completed)
 
-Antigravity CLI (official append-only subscription channel) · `gemini-helium-xhigh` · **Native 1M context window** (`override=984K`, aligned with `arXiv:2612.27532` §4.2 Table 3). Stock and `v0.3.0` each completed all 8 consecutive `React-8` full-stack migration stages and 145 single-session `LongDS-145` turns (uniformly judged by `Kimi K3.2 Flash`). Raw JSON metrics: [`docs/benchmark-agy-v030-helium-1m.json`](docs/benchmark-agy-v030-helium-1m.json).
+Antigravity CLI (official append-only subscription channel) · `gemini-helium-xhigh` · **Native 1M context window** (`override=984K`, aligned with `arXiv:2612.27532` §4.2 Table 3). Stock and `v0.3.2` each completed all 8 consecutive `React-8` full-stack migration stages and 145 single-session `LongDS-145` turns (uniformly judged by `Kimi K3.2 Flash`). Raw JSON metrics: [`docs/benchmark-agy-v032-helium-1m.json`](docs/benchmark-agy-v032-helium-1m.json).
 
-- **`React-8 SWE` strict 100% binary solves tripled (`2/8 → 6/8`)**: `S1–S4` and `S6–S7` all passed at **100%** (S1–S7 mean **`99.87%`** vs stock `99.52%`; stock solved only S1–S2). Wall clock dropped from `8,786.8s` to **`5,953.9s (−32.2%, 47.2 min faster)`**, peak context fell from `786.5K` to `777.0K`, and native compaction was pushed back from **S7 to S8** (`31` archived / `8` recalls / `627.2K` saved tokens; S8 scored `14.81%` due to an async `setState` effect-rule gate, giving an 8-stage mean of `89.24%`).
-- **48.6 min faster end-to-end (`−22.3%`) with delayed compaction on both suites**: Combined wall clock fell `13,049.0s → 10,134.7s` while preserving **`97.72%`** KV cache hit rate (on par with stock `97.92%`).
-- **Disciplined Penro v1.2.1 behavior on `LongDS-145`**: Under the spacious 1M window, `v0.3.0` archived only **`6`** oversized outputs with **`6/6` (100%) recalls** (`19.4K` saved tokens; zero offloads during `football`/`movies`), delaying native compaction by **`+27` turns (T81 → T108)** and finishing `81.4s` faster (`88/145` vs stock `105/145` under K3.2 Flash — single-run variance rather than archive blindness).
+- **`−22.4%` combined uncached input & `70.3 min` faster (`−32.3%`)**: combined uncached input fell `4,196.6K → 3,256.5K (−940.1K tokens)` with higher KV cache hit on both tracks (**`98.43% (+0.51 pp)`**); total wall clock dropped `13,049.0s → 8,833.5s`.
+- **`React-8 SWE` eliminates native compaction (`1 → 0`), cuts uncached by `−54.1%` and runtime by `−64.7%`**: total input `−3.6%` (`75.75M → 73.04M`), uncached **`1,946.0K → 892.8K`**, peak **`−23.5K`**, KV hit **`98.78% (+1.35 pp)`**, wall clock **`8,786.8s → 3,102.8s` (`94.7 min` faster)**; `S1–S7` held steady at **`98.1%–99.5%` (mean `98.78%`)** (single-stage S8 routing regression brought the 8-stage mean to `88.25%`, transparently disclosed in the chart).
+- **`LongDS-145` rebounds to `102/145` with `+33` turns compaction delay**: with `#6` bounded 7.5 KB MCP recall in `v0.3.2`, `LongDS-145` rose **`+14` tasks** over `v0.3.0` (`88/145`, matching Stock `105/145` and beating Stock on `movies 22→25`), archiving just `5` oversized outputs with **`5/5` (100%) recalls** and pushing native compaction back **`+33` turns (T81 → T114)**.
 
-![AGY Live Compact v0.3.0 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v030-helium-1m.png)
+![AGY Live Compact v0.3.2 Native 1M Paper-Aligned Benchmark](docs/benchmark-agy-v032-helium-1m.png)
 
 <details>
 <summary>Release benchmarks &amp; version archive: v0.2.2 Native 1M Sweep (100/145 &amp; 99.23%, −23.3% input), v0.2.4 275K Constrained-Window Turnaround (108/145, +8 vs Stock), v0.2.1 FE+BE 12 tasks (−57.7% input) &amp; Paper §4.1 (206/206)</summary>
